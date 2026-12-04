@@ -1,0 +1,15 @@
+# Sekrety — hasła nigdy nie trafiają do repo
+.env
+*.secret
+config.local.*
+
+# Materiały od użytkownika (HAR może zawierać ciasteczka sesji)
+inbox/
+
+# Pobrane zasoby i pamięć podręczna
+assets/
+cache/
+
+# Artefakty budowania
+target/
+dist/
