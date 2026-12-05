@@ -1,6 +1,6 @@
 # ADR-0002: Język i biblioteka TUI
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05)
 - **Data:** 2026-12-04
 - **Powiązany research:** [08 — grafika w terminalu](../research/08-terminal-graphics.md), [01 — protokół](../research/01-protocol-and-tags.md)
 
@@ -25,7 +25,7 @@ przerysowywanie obrazków przy przewijaniu.
 - Ilość kodu do napisania do etapu M1.
 
 ## Decyzja
-**Propozycja (czeka na akceptację użytkownika):** opcja 1 — **Rust + `ratatui` + `ratatui-image`**.
+**Decyzja (zaakceptowana przez użytkownika 2026-12-05):** opcja 1 — **Rust + `ratatui` + `ratatui-image`**.
 
 Uzasadnienie z prototypu `prototypes/sixel-scroll` ([research 08](../research/08-terminal-graphics.md)):
 - obrazki Sixel w przewijanej liście wiadomości w WT 1.25 bez artefaktów (zrzuty identyczne piksel w piksel po przewinięciu i powrocie);

@@ -1,6 +1,6 @@
 # ADR-0003: Protokół wyświetlania obrazków
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05)
 - **Data:** 2026-12-04
 - **Powiązany research:** [08 — grafika w terminalu](../research/08-terminal-graphics.md)
 
@@ -21,7 +21,7 @@ Emotki muszą mieścić się w wysokości wiersza tekstu, a miniatury zajmować 
 - Koszt CPU przy 20 emotkach na ekranie.
 
 ## Decyzja
-**Propozycja (czeka na akceptację użytkownika):** opcja 1 — **Sixel z automatycznym wykryciem** (`Picker::from_query_stdio`:
+**Decyzja (zaakceptowana przez użytkownika 2026-12-05):** opcja 1 — **Sixel z automatycznym wykryciem** (`Picker::from_query_stdio`:
 DA1 + rozmiar komórki) **i fallbackiem półblokami**, gdy terminal nie obsługuje Sixela.
 
 Uzasadnienie ([research 08](../research/08-terminal-graphics.md)): WT 1.25 zgłasza Sixel w DA1 i podaje komórkę 10×20 px;
