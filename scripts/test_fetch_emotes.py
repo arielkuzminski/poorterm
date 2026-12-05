@@ -137,6 +137,29 @@ class ParseEmoteListTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Kappa"):
             fe.parse_emote_list(text)
 
+    def test_allows_same_name_in_different_sections(self):
+        # Emotki są przypisane do kanału: ta sama nazwa na innym kanale to inny obrazek
+        text = (
+            "# section: poorchat\n"
+            "Cheems https://static.poorchat.net/emoticons/a/4x\n"
+            "# section: biedaczattv\n"
+            "Cheems https://static.poorchat.net/emoticons/b/4x\n"
+        )
+        entries = fe.parse_emote_list(text)
+        self.assertEqual([(e.section, e.name) for e in entries],
+                         [("poorchat", "Cheems"), ("biedaczattv", "Cheems")])
+
+    def test_rejects_duplicate_name_within_section(self):
+        text = (
+            "# section: poorchat\n"
+            "Kappa https://static.poorchat.net/emoticons/a/4x\n"
+            "# section: other\n"
+            "# section: poorchat\n"
+            "Kappa https://static.poorchat.net/emoticons/b/4x\n"
+        )
+        with self.assertRaisesRegex(ValueError, "Kappa"):
+            fe.parse_emote_list(text)
+
     def test_rejects_host_outside_allowlist(self):
         with self.assertRaisesRegex(ValueError, "evil.example"):
             fe.parse_emote_list("Kappa https://evil.example/emoticons/a/4x\n")
@@ -298,6 +321,19 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+class ManifestFilePathTest(unittest.TestCase):
+    def test_file_is_stored_in_section_directory(self):
+        entry = fe.EmoteEntry(name="Cheems", url="https://static.poorchat.net/emoticons/b/4x",
+                              section="biedaczattv", line=1)
+        self.assertEqual(fe.build_manifest_entry(entry, make_png(), None, None)["file"],
+                         "biedaczattv/Cheems.png")
+
+    def test_entry_without_section_goes_to_underscore_directory(self):
+        entry = fe.EmoteEntry(name="Kappa", url="https://static.poorchat.net/emoticons/a/4x",
+                              section=None, line=1)
+        self.assertEqual(fe.build_manifest_entry(entry, make_png(), None, None)["file"], "_/Kappa.png")
+
+
 class SkipLogicTest(unittest.TestCase):
     def setUp(self):
         self.data = make_png()
@@ -358,7 +394,7 @@ class ManifestEntryTest(unittest.TestCase):
             result,
             {
                 "name": "Kappa",
-                "file": "Kappa.gif",
+                "file": "poorchat/Kappa.gif",
                 "url": "https://static.poorchat.net/emoticons/abc/4x",
                 "section": "poorchat",
                 "scale": "4x",

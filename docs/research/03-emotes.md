@@ -72,7 +72,11 @@ Skrypt `scripts/fetch_emotes` powstanie po dostarczeniu adresów. Teraz ustalamy
 - **Rozpoznawanie w tekście:** najdłuższa nazwa wygrywa, **wielkość liter ma znaczenie** (`HAhaa` ≠ `haHAA`), znak przed i po emotce nie może być literą (dowolny alfabet) ani cyfrą; nie w bloku kodu.
 - **Zmiany na żywo:** komenda `EMOTICON #k <akcja> :<json>` (akcje nieustalone).
 - **Emoji:** `:shortcode:` idzie do IRC jako tekst; obrazki `static.poorchat.net/twemoji/svg/<hex>.svg`.
-- **Lokalna kopia:** `scripts/fetch_emotes.py` pobrał 224 emotki (4x) do `assets/emotes/` z `manifest.json`; drugie uruchomienie pomija wszystko dzięki 304.
+- **Emotki są przypisane do kanału.** Kanał filmowy `#biedaczattv` (id 20, `GET /api/channels?name=biedaczattv`) ma 318 własnych emotek;
+  36 z nich ma te same nazwy co emotki globalne albo z `#pancernik`, ale **inne obrazki** (np. `Cheems`, `PogChoomp`).
+  Klient musi rozpoznawać emotki w zestawie konkretnego kanału: najpierw kanałowe, potem globalne (do potwierdzenia w kodzie klienta, która wygrywa).
+- **Lokalna kopia:** `scripts/fetch_emotes.py` pobrał 542 emotki (4x) do `assets/emotes/<sekcja>/` (`poorchat` 158, `pancernik` 66,
+  `biedaczattv` 318; animowanych 258) z `manifest.json`; drugie uruchomienie pomija wszystko dzięki 304.
 
 ## Wpływ na ADR
 ADR-0006 (lokalna kopia vs pobieranie na żądanie).

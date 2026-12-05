@@ -66,7 +66,9 @@ class EmoteEntry:
 
 def parse_emote_list(text: str, allowed_hosts=DEFAULT_ALLOWED_HOSTS) -> list[EmoteEntry]:
     entries: list[EmoteEntry] = []
-    seen: dict[str, int] = {}
+    # Klucz to (sekcja, nazwa): emotki są przypisane do kanału, więc ta sama nazwa
+    # w innej sekcji to inny obrazek (np. Cheems globalny i na #biedaczattv).
+    seen: dict[tuple[str | None, str], int] = {}
     section = None
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
@@ -86,9 +88,11 @@ def parse_emote_list(text: str, allowed_hosts=DEFAULT_ALLOWED_HOSTS) -> list[Emo
             raise ValueError(f"linia {lineno}: adres musi używać https: {url}")
         if parsed.hostname not in allowed_hosts:
             raise ValueError(f"linia {lineno}: host {parsed.hostname} spoza listy dozwolonych")
-        if name in seen:
-            raise ValueError(f"linia {lineno}: powtórzona nazwa {name} (pierwsze wystąpienie: linia {seen[name]})")
-        seen[name] = lineno
+        key = (section, name)
+        if key in seen:
+            raise ValueError(f"linia {lineno}: powtórzona nazwa {name} w sekcji {section} "
+                             f"(pierwsze wystąpienie: linia {seen[key]})")
+        seen[key] = lineno
         entries.append(EmoteEntry(name=name, url=url, section=section, line=lineno))
     return entries
 
@@ -265,6 +269,11 @@ def safe_filename(name: str, ext: str) -> str:
     return f"{stem}.{ext}"
 
 
+def section_dirname(section: str | None) -> str:
+    """Katalog sekcji w assets/emotes/; wpisy bez sekcji trafiają do `_`."""
+    return safe_filename(section, "x")[:-2] if section else "_"
+
+
 def unquote_filename(stem: str) -> str:
     return urllib.parse.unquote(stem, encoding="utf-8")
 
@@ -301,7 +310,7 @@ def build_manifest_entry(entry: EmoteEntry, data: bytes, etag: str | None, last_
     size = image_size(data) or (None, None)
     return {
         "name": entry.name,
-        "file": safe_filename(entry.name, ext),
+        "file": f"{section_dirname(entry.section)}/{safe_filename(entry.name, ext)}",
         "url": entry.url,
         "section": entry.section,
         "scale": entry.scale,
@@ -328,6 +337,7 @@ def _file_sha256(path: Path) -> str | None:
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "wb") as fh:
