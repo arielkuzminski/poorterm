@@ -19,3 +19,4 @@ __pycache__/
 
 # Paczki dla użytkownika (np. kopia emotek)
 exports/
+.superpowers/
