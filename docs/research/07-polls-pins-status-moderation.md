@@ -45,5 +45,24 @@ Opis formatu każdego CAP z przykładem, a dla `poll` także sposób głosowania
 - `shadowban`: klient WWW nie żąda tego CAP i nie ma go w kodzie.
 - Do potwierdzenia w podsłuchu w czasie streamu: rzeczywiste ramki ankiety i przypięcia.
 
+### Szczegóły (REA + bezpośredni odczyt bundla)
+- **Ankieta:** `closes_at` bywa liczbą (sekundy, a > 1e12 — milisekundy), ciągiem cyfr albo datą ISO. **Zamknięcia nie sygnalizuje żadne pole** —
+  klient liczy `closes_at <= teraz + przesunięcie zegara serwera` (przesunięcie ze znacznika `time` przy `001`).
+  Wyniki ukryte (`results_visibility: voters_only`): `votes` nie jest liczbą — pokazujemy tylko opcje.
+  Tworzenie (moderacja): `+poll={question, options:[{label}], results_visibility, closes_at?}`.
+- **Usuwanie wiadomości — dwa tryby `CLEARMESSAGE #k <msgid>`** (sprawdzone w kodzie `CLEAR_MESSAGE`):
+  ze znacznikiem `poorchat.net/clear` (`{creator_name,…}`) wiadomość zostaje jako „<usunięta przez X>”;
+  bez znacznika znika z listy, a cytujące ją osadzenia tracą treść. W obu trybach odpowiedzi tracą odnośnik, a wiadomość znika z przypiętych.
+  W podsłuchu były tylko ramki bez znacznika.
+- **`CLEAR #k <nick>`** — wszystkie wiadomości użytkownika oznaczone jako usunięte.
+- **`BAN #k :<json|null>`** = `{ttl, expiration_at?, user:{name}}` dotyczy **nas**: `ttl > 0` — wyciszenie na tyle sekund (klient sam je zdejmuje),
+  `ttl: null` — ban stały, `null` — zdjęcie. Terminal: pasek stanu „wyciszony do HH:MM” i blokada pola wpisywania.
+- **Tryb wolny:** `SLOW #k :<json>` nie jest czytany przez klienta (schemat nieznany). Faktycznie działa tryb kanału `+s <sek>` (5/10/30/60/120)
+  i komunikaty i18n `slowon`, `slowoff`, `slowed` z `values.seconds`.
+- **`PINMESSAGE #k pin <msgid> :<wiadomość w formacie historii>`** — od razu z pełną treścią, nie trzeba jej szukać w buforze.
+- **Tryby kanału** (z ustawień): `M` tylko moderatorzy, `S` tylko subskrybenci, `r` r9k, `c` kolory, `e` osadzenia, `A` załączniki,
+  `K` karma, `l`/`P` minimalny poziom dla linków/ankiet, `s` tryb wolny.
+- **`EMOTICON #k <akcja> :<json>`** (research 03): `remove` usuwa emotkę kanału po polu `file`, każda inna akcja dodaje lub nadpisuje.
+
 ## Wpływ na ADR
 Brak.

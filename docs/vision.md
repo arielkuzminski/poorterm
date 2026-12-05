@@ -25,8 +25,8 @@ a odznak, kolorów, ankiet i przypiętych wiadomości nie ma wcale.
 - **Środowisko:** WSL2 + Windows Terminal 1.25.3131 (Sixel dostępny od wersji 1.22),
   `TERM=xterm-256color`. Brak protokołu graficznego Kitty i iTerm2.
 - **Budżet RAM:** docelowo < 50 MB razem z pamięcią podręczną obrazków.
-- **Brak historii po stronie serwera:** Poorchat nie ogłasza CAP `chathistory`,
-  więc klient widzi tylko to, co przyszło od momentu połączenia.
+- **Historia tylko przez REST:** Poorchat nie ogłasza CAP `chathistory`, ale API klienta WWW zwraca
+  ostatnie 50 wiadomości kanału bez logowania, a starsze strony po zalogowaniu (research 09).
 - **Protokół częściowo niestandardowy:** rozszerzenia `poorchat.net/*` nie mają publicznej
   dokumentacji, trzeba je odtworzyć z ruchu i z klienta WWW.
 

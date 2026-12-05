@@ -36,5 +36,17 @@ Tabela: znacznik → znaczenie → sposób wyświetlenia w terminalu.
   ogłoszenia prezentów jako `NOTICE` ze znacznikiem `poorchat.net/i18n` (`gift_subscription`, `community_gift_subscription`).
 - Odznaki specjalne zakodowane w kliencie: `retrochat`, `retrochat2`, `wosp30`.
 
+### Jak klient wybiera odznakę (REA + bundle)
+- **`poorchat.net/subscription`** = `{months, badge|null}` (253 przykłady w podsłuchu). Wartość `v = badge || months`;
+  odznaka = największy próg `months ≤ v` z `GET /api/channels/<id>/badges` → `subscriber[{months,file}]`.
+  `badge` to wybór użytkownika: `PRIVMSG #k :.subscription badge <months>` (`0` = domyślna).
+- **`poorchat.net/subscriptiongifter`** = `{months, badge|null, week_position|null}`; tu `months` = liczba podarowanych.
+  `week_position` 1–3 daje odznakę `top_gift_N`, w przeciwnym razie próg `gifts` z globalnego `/api/badges` dla trybu `g`.
+- **Ranga przy nicku:** klient pokazuje tylko pierwszą z `q, o, h` (`filterModes`).
+- **Własna subskrypcja** (`SUBSCRIPTION #k :<json>`): pola `id, channel_id, user_id, months, months_streak, begins_at, ends_at,
+  announced_at, announce_available_at, created_at, settings{badge,color}`. Aktywna, gdy `ends_at > teraz`; ogłoszenie dostępne przez 14 dni.
+- **Tryb `n`:** jest tylko w `/api/badges` (`{"mode":"n","file":"n"}`). Kod klienta go nie obsługuje, nie ma go w tłumaczeniach ani w `005`
+  (`PREFIX=(qohv)`, `USERMODES=,,,ap`). Na razie ignorujemy.
+
 ## Wpływ na ADR
 Brak.

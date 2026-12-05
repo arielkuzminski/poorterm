@@ -27,7 +27,10 @@ Lista typów wideo z regułami rozpoznawania i sprawdzone polecenie otwierające
 Źródła: analiza bundla `app.8c98a135.js` klienta WWW (2026-12-05, `cache/webclient/`, poza repo) oraz podsłuch IRC z 2026-12-05.
 
 - Wideo z linków dostaje podgląd od serwera przez `EMBED` (typy `video`, `gifv`, `iframe`, z polami `title`, `provider`, `image[]`) — klient nie musi sam rozpoznawać YouTube.
-  Szczegóły i lista dostawców — do podsłuchu. Patrz research 04.
+  Szczegóły i lista dostawców — do podsłuchu. Patrz research 04 (pełny schemat `EMBED`).
+- Jak klient WWW rysuje typy (REA + bundle): `video` — odtwarzacz z `video[0].url`, plakat z `image[0]`; `gifv` — zapętlone wideo z `video[0]`;
+  `audio` — `audio[0].url`; `iframe` — ramka `iframe[0]` o podanych wymiarach; każdy inny typ (w praktyce `link`) — karta:
+  dostawca, tytuł, opis, miniatura. Dla terminala wystarczy karta z miniaturą z `image[0]` i adres do otwarcia.
 
 ## Wpływ na ADR
 ADR-0004.

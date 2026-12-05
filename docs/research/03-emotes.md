@@ -70,11 +70,13 @@ Skrypt `scripts/fetch_emotes` powstanie po dostarczeniu adresów. Teraz ustalamy
 - **Animacje:** 62 z 224 to **APNG** (chunk `acTL`), od 2 do 170 klatek, mediana 15. Ważą 19,4 MiB z 22 MiB całego zestawu 4x.
 - **Cache serwera:** brak `Cache-Control`; jest `ETag` i `Last-Modified`, `If-None-Match` daje 304. Daty modyfikacji 2016–2024, czyli zestaw zmienia się rzadko.
 - **Rozpoznawanie w tekście:** najdłuższa nazwa wygrywa, **wielkość liter ma znaczenie** (`HAhaa` ≠ `haHAA`), znak przed i po emotce nie może być literą (dowolny alfabet) ani cyfrą; nie w bloku kodu.
-- **Zmiany na żywo:** komenda `EMOTICON #k <akcja> :<json>` (akcje nieustalone).
+- **Zmiany na żywo:** komenda `EMOTICON #k <akcja> :<json>` z obiektem emotki. Akcja `remove` usuwa emotkę kanału (po polu `file`),
+  każda inna dodaje albo nadpisuje; lista jest potem sortowana (najpierw `subscribers_only`, dalej po nazwie). Dotyczy tylko emotek kanału.
 - **Emoji:** `:shortcode:` idzie do IRC jako tekst; obrazki `static.poorchat.net/twemoji/svg/<hex>.svg`.
 - **Emotki są przypisane do kanału.** Kanał filmowy `#biedaczattv` (id 20, `GET /api/channels?name=biedaczattv`) ma 318 własnych emotek;
   36 z nich ma te same nazwy co emotki globalne albo z `#pancernik`, ale **inne obrazki** (np. `Cheems`, `PogChoomp`).
-  Klient musi rozpoznawać emotki w zestawie konkretnego kanału: najpierw kanałowe, potem globalne (do potwierdzenia w kodzie klienta, która wygrywa).
+  Klient musi rozpoznawać emotki w zestawie konkretnego kanału: **emotka kanałowa wygrywa** — klient WWW wprost pomija globalną, gdy kanał ma emotkę o tej samej nazwie
+  (okno wyboru: `channelEmoticonNames`, podpowiadanie: `!channel.emoticons.find(name)`).
 - **Lokalna kopia:** `scripts/fetch_emotes.py` pobrał 542 emotki (4x) do `assets/emotes/<sekcja>/` (`poorchat` 158, `pancernik` 66,
   `biedaczattv` 318; animowanych 258) z `manifest.json`; drugie uruchomienie pomija wszystko dzięki 304.
 

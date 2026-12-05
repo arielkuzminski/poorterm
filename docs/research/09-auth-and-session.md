@@ -38,7 +38,14 @@ Opisany cykl życia sesji: połączenie → logowanie → praca → rozłączeni
 - **`PRIVMSG Poorchat :LOGIN` nadal działa** (podsłuch 2026-12-05): odpowiedź `NOTICE <nick> LOGIN :You have been correctly logged in` po ~50 ms, potem `NICK`.
 - **`NICK` przy rejestracji jest zbędny** — wystarczy `USER`.
 - **PING:** serwer wysłał `PING` ~70 s po połączeniu; limit bezczynności do ustalenia.
-- **Historia:** istnieje `GET /api/channels/<id>/messages?uuid=<msgid>&direction=…` (wymaga zalogowania) — możliwe uzupełnianie wiadomości po ponownym połączeniu, mimo braku CAP `chathistory`. Do sprawdzenia, bo zmienia ograniczenie z `vision.md`.
+- **Historia jest — przez REST, nie przez IRC** (kod klienta + test `curl` 2026-12-05). To zmienia ograniczenie z `vision.md`.
+  - `GET https://poorchat.net/api/channels/<id>/messages` (rozmowy prywatne: `/api/users/<id>/messages`) zwraca
+    **ostatnie 50 wiadomości bez logowania** (sprawdzone: 200, 50 obiektów, ok. 47 kB, kolejność od najstarszej).
+  - `?uuid=<msgid>&direction=up|down` — strona 100 starszych/nowszych; **bez tokenu 401**. `direction=around` — skok do wiadomości.
+  - Obiekt: `id, type (PRIVMSG|NOTICE), message, user{id,name}|null, user_id, user_color, user_status, created_at, tags{…},
+    reply, parent, attachments, embeds, poll, votes[], channel_id`. `user: null` = konto usunięte.
+  - Klient WWW przeładowuje ostatnie 50 po każdym ponownym połączeniu i po zdarzeniu `online` przeglądarki (`refreshLatestMessages`),
+    a przy wejściu na kanał ładuje je zanim zacznie słuchać IRC. poorterm może zrobić to samo.
 - Echo `LOGIN` z hasłem przez `echo-message` — patrz research 01.
 
 ## Wpływ na ADR

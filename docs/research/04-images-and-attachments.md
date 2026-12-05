@@ -35,7 +35,21 @@ Wiadomo, jak rozpoznać załącznik, skąd wziąć miniaturę i czy wysyłanie j
 - **Odbiór:** znacznik `poorchat.net/attachment` albo późniejsza komenda `ATTACHMENT #k :<json>` z `msgid`.
 - **Osadzenia (pytanie 5):** podglądy generuje serwer (`EMBED`); typy `image_grid, gifv, video, audio, image, iframe, file, message, link`;
   pola m.in. `url, image[], video[], title, description, provider, signed_url`. Tryb kanału `e` je wyłącza, tekst w `<…>` nie dostaje podglądu.
-- Do sprawdzenia: schemat JSON w podsłuchu, miniatury na CDN (`curl -I`).
+- Do sprawdzenia: miniatury na CDN (`curl -I`).
+
+### Schematy (REA + bezpośredni odczyt bundla, sprawdzone na 22 znacznikach i 14 ramkach `EMBED` z podsłuchu)
+- **Znacznik `poorchat.net/attachment`** na `PRIVMSG` = tablica JSON. Element:
+  `{id, type: image|video|file, name, size, url, image?[{url,signed_url,width,height,type}], video?[{url,type}]}`.
+  Komenda `ATTACHMENT #k :<obiekt>` (z `msgid`) dopisuje jeden element do istniejącej wiadomości.
+- Załączniki rysuje ten sam komponent co osadzenia (`Embed`), więc schemat jest wspólny.
+- **Wysyłanie, krok 3:** element tablicy `+attachments` = `{id, name, type, upload_id, token, parts:[<ciało odpowiedzi na PUT>]}`.
+  Kształt `parts` nie wynika z kodu (pewność średnia) — do sprawdzenia przy pierwszym wysłaniu, na zgodę użytkownika.
+- **`EMBED`:** `@msgid=<id wiadomości> :serwer EMBED #k :<json>`; dopisuje do `embeds[]` wiadomości o tym `msgid`, może przyjść w `batch`.
+  Pola: `type, url, title, description, provider, color` (kolor paska), `image[]`, `video[]`, `audio[]`, `iframe[{url,width,height}]`,
+  `player[{url}]`, `large_image`, `name`, `size`. Pola `card` i `_video` są w ramkach, ale klient ich nie używa.
+- **`image_grid` składa klient**, nie serwer: kolejne osadzenia `image` łączy w siatkę (`groupEmbeds`).
+- **Typ `message`** = cytat innej wiadomości: `{type, url, message_id, message:{…format historii…}}`.
+- **Spoiler:** nazwa pliku z prefiksem `SPOILER_` albo adres w tekście w kolorze IRC `14,14`. Terminal: zamiast miniatury pokazać „[spoiler]”.
 
 ## Wpływ na ADR
 ADR-0003 (rozmiary miniatur w komórkach terminala).

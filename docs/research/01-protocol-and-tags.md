@@ -70,8 +70,13 @@ Tabela „CAP → znaczniki → komendy → przykład” bez pustych wierszy ora
 - Po logowaniu serwer zmienia nick linią `@poorchat.net/user-id=…;poorchat.net/user-created-at=<unix> :Guest!… NICK <nick>`.
 - Przy `JOIN` przychodzi znacznik `poorchat.net/channel-id` (dla `#pancernik`: **24**).
 
+### Schematy JSON komend
+Ustalone z kodu klienta (REA + bezpośredni odczyt, 2026-12-05) i częściowo sprawdzone w podsłuchu:
+`EMBED`, `ATTACHMENT` — research 04; `SUBSCRIPTION` — 06; `BAN`, `SLOW`, `CLEARMESSAGE`, `PINMESSAGE`, `POLLSTATE` — 07;
+`EMOTICON` — 03; historia przez REST — 09. Schemat `SLOW` nieznany (klient go nie czyta).
+
 ### Do potwierdzenia długim podsłuchem
-Pełna tabela „CAP → znaczniki → przykład surowej linii”, schematy JSON (`EMBED`, `ATTACHMENT`, `SUBSCRIPTION`, `SLOW`, `BAN`), akcje `EMOTICON`.
+Pełna tabela „CAP → znaczniki → przykład surowej linii”.
 
 ## Wpływ na ADR
 ADR-0002 (czy `senpai` obsłuży te znaczniki bez dużych zmian).
