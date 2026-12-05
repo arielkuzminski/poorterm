@@ -1,6 +1,6 @@
 # 06 — Odznaki, kolory, subskrypcje
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Odtworzyć kolory nicków, odznaki (ikony przy nicku) i informacje o subskrypcjach.
@@ -62,6 +62,11 @@ Tabela: znacznik → znaczenie → sposób wyświetlenia w terminalu.
 - **`NOTICE` z `poorchat.net/i18n`: nie wystąpił ani razu** (jedyne `NOTICE` to `LOGIN :You have been correctly logged in`).
   Nazw `gift_subscription` / `community_gift_subscription` nie potwierdzono — w tym czasie nikt nie podarował subskrypcji.
 - Przykład: `@poorchat.net/user-id=<uid>;poorchat.net/color=#A813FF;msgid=…;poorchat.net/subscription={"months":\s62,\s"badge":\snull};poorchat.net/subscriptiongifter={"months":\s62,\s"badge":\snull,\s"week_position":\snull} :nick2!nick2@nick2.poorchat.net PRIVMSG #pancernik :…`
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- `NOTICE` z `poorchat.net/i18n` o podarowanych subskrypcjach nie wystąpił — format z kodu klienta (M5).
+- Tabela „znacznik → znaczenie → wyświetlenie w terminalu” — propozycja w `docs/ui-reference.md`, ostatecznie w projekcie M1.
 
 ## Wpływ na ADR
 Brak.

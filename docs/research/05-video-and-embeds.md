@@ -1,6 +1,6 @@
 # 05 — Filmy i osadzenia
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Ustalić, jak na czacie pojawiają się filmy i streamy oraz jak najprościej otworzyć je z terminala.
@@ -68,6 +68,10 @@ user_color, user_status ("h,v"), tags{poorchat.net/subscription, …}, attachmen
 gdzie `parent` to taki sam obiekt oryginału (albo `null`). Terminal może pokazać to jako cytat „nick: treść”.
 
 Pytania 4 i 5 (otwieranie z WSL, `mpv.exe` + `yt-dlp`) nie były jeszcze testowane.
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- Pytania 4–5 (otwieranie z WSL, odtwarzacz): dostępne polecenia ustalone w ADR-0004 (`rundll32.exe`, MPC-HC, `yt-dlp.exe`), test na żywo w M4.
 
 ## Wpływ na ADR
 ADR-0004.

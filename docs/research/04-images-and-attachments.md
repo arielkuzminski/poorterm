@@ -1,6 +1,6 @@
 # 04 — Obrazki i załączniki
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Wyświetlanie miniatur załączników i obrazków z linków oraz ewentualne wysyłanie załączników.
@@ -58,6 +58,10 @@ Wiadomo, jak rozpoznać załącznik, skąd wziąć miniaturę i czy wysyłanie j
   a `width`/`height` w znaczniku opisują podgląd. poorterm pobiera `signed_url`.
 - **Plik inny niż obrazek** (MIDI): `type: "file"`, tylko `{id, name, size, url}`, bez `image[]`; CDN zwraca `audio/mid`.
   W terminalu: „📎 nazwa (rozmiar)” z otwarciem w przeglądarce.
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- Kształt `parts` przy wysyłaniu załącznika — sprawdzić przy pierwszym wysłaniu, jeśli wysyłanie wejdzie w zakres.
 
 ## Wpływ na ADR
 ADR-0003 (rozmiary miniatur w komórkach terminala).

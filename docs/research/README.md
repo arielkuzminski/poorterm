@@ -7,15 +7,15 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 
 | # | Notatka | Status | Etap | ADR |
 |---|---|---|---|---|
-| 01 | [Protokół i znaczniki](01-protocol-and-tags.md) | w toku | M1 | 0002 |
-| 02 | [Odpowiedzi](02-replies.md) | w toku | M1 | — |
-| 03 | [Emotki](03-emotes.md) | w toku | M3 | 0006 |
-| 04 | [Obrazki i załączniki](04-images-and-attachments.md) | w toku | M2 | 0003 |
-| 05 | [Filmy i osadzenia](05-video-and-embeds.md) | w toku | M4 | 0004 |
-| 06 | [Odznaki, kolory, subskrypcje](06-badges-colors-subscriptions.md) | w toku | M1 | — |
-| 07 | [Ankiety, przypięte, status, moderacja](07-polls-pins-status-moderation.md) | w toku | M5 | — |
+| 01 | [Protokół i znaczniki](01-protocol-and-tags.md) | zakończony | M1 | 0002 |
+| 02 | [Odpowiedzi](02-replies.md) | zakończony | M1 | — |
+| 03 | [Emotki](03-emotes.md) | zakończony | M3 | 0006 |
+| 04 | [Obrazki i załączniki](04-images-and-attachments.md) | zakończony | M2 | 0003 |
+| 05 | [Filmy i osadzenia](05-video-and-embeds.md) | zakończony | M4 | 0004 |
+| 06 | [Odznaki, kolory, subskrypcje](06-badges-colors-subscriptions.md) | zakończony | M1 | — |
+| 07 | [Ankiety, przypięte, status, moderacja](07-polls-pins-status-moderation.md) | zakończony | M5 | — |
 | 08 | [Grafika w terminalu](08-terminal-graphics.md) | zakończony | M2 | 0002, 0003 |
-| 09 | [Logowanie i sesja](09-auth-and-session.md) | w toku | M1 | 0005 |
+| 09 | [Logowanie i sesja](09-auth-and-session.md) | zakończony | M1 | 0005 |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |
@@ -24,6 +24,8 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | `scripts/irctags.py` | parser linii, escapowanie znaczników, dekodowanie `replymessage` | moduł, testy: `python3 -m unittest discover -s scripts` |
 | `scripts/term_probe.sh` | DA1, rozmiar komórki, Sixel w linii i przy przewijaniu | w Windows Terminal; `PROBE_AUTO=1 PROBE_ONLY=<n>` bez pytań |
 | `scripts/wt_snapshot.sh` | nowe okno WT + polecenie + zrzut okna do `cache/screens/<nazwa>.png` | `scripts/wt_snapshot.sh probe 5 env PROBE_AUTO=1 scripts/term_probe.sh` |
+| `scripts/irc_send_test.py` | testowe wysyłanie **tylko na `#pancernik3`** (blokada w kodzie), błędne logowanie, sprzątanie własnych wiadomości | `python3 scripts/irc_send_test.py scenario\|bad-login\|cleanup <log>` |
+| `scripts/auth_token.py` | token REST (`~/.local/state/poorterm/token`, 600), sprawdzenie REST i `AUTHORIZATION` w IRC | `python3 scripts/auth_token.py login\|check\|irc [--bad]` |
 | `scripts/fetch_emotes.py` | pobieranie emotek do `assets/emotes/` + `manifest.json` | `python3 scripts/fetch_emotes.py inbox/emotes.txt` |
 | REA (`rea-agents`, npm) | statyczna analiza bundla klienta WWW; w praktyce dał tylko listę endpointów, resztę grep | `nvm use 26` — tylko polecenia analizy, **bez `rea setup`** |
 | Craft Anything (`craft-anything-cli`) | `js-sources-restore`: rozbicie bundla na moduły i formatowanie do `cache/craft-restore/` | budowany z `cache/ext/craft-anything`, **bez `setup`** |

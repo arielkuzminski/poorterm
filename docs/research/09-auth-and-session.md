@@ -1,6 +1,6 @@
 # 09 — Logowanie i sesja
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Niezawodne logowanie, ponowne łączenie i bezpieczne przechowywanie danych logowania.
@@ -62,6 +62,20 @@ Opisany cykl życia sesji: połączenie → logowanie → praca → rozłączeni
   większych serii nie testowaliśmy, żeby nie narazić konta.
 - Echo z `labeled-response` niesie `label` i `msgid` — klient może dopasować wysłaną wiadomość do jej `msgid` (potrzebne do odpowiedzi i usuwania).
 - `QUIT` kończy się `ERROR :Closing Link: … [Quit: <powód>]`.
+
+### Logowanie tokenem (2026-12-05, `scripts/auth_token.py`, za zgodą użytkownika)
+- `POST /api/auth/login` → 200 `{token}` bez kodu 402 i bez captchy; token nieprzezroczysty, 456 znaków. Zapis: `~/.local/state/poorterm/token` (600).
+- REST: `Authorization: <token>` (bez `Bearer`). `GET /api/users/@me` → `{id,name,email,created_at}`; starsza historia z tokenem 200, bez 401.
+- IRC: `AUTHORIZATION <token>` po `001` → `NICK`, potem **`BLOCKS []` i `SETTINGS {…}`** — po `LOGIN` tych linii nie ma
+  (zmiany ustawień z innych sesji konta przychodzą jako `SETTINGS` w obu wariantach). Echa komendy nie ma.
+- Błędny token: cisza, połączenie zostaje jako `Guest` (gość może wejść na kanał i czytać).
+- Szczegóły i decyzja: ADR-0005.
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- Limit bezczynności, czas życia tokenu i jego unieważnianie (zmiana hasła, wylogowanie) — obserwować w M1.
+- Odpowiedź na złe hasło do istniejącego konta — nie testujemy (ryzyko blokady); klient i tak traktuje ciszę jako błąd.
+- Górny limit wysyłania (seria 6 w 1,8 s przeszła) — klient wprowadza własny umiarkowany limit.
 
 ## Wpływ na ADR
 ADR-0005.

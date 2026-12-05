@@ -1,6 +1,6 @@
 # 01 — Protokół i znaczniki
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Pełna mapa tego, co serwer Poorchat wysyła i przyjmuje: CAP, znaczniki wiadomości, typy
@@ -122,6 +122,12 @@ Wnioski z tabeli:
 - Linie wewnątrz `BATCH multiline` nie mają `msgid`, `user-id` ani `color` — wszystko jest na linii `BATCH +`.
 - Brak w podsłuchu (CAP przyjęte, ruchu nie było): `status`, `i18n`, `pin`, `blocks`, `settings`, `shadowban`, `cap-notify` oraz komendy `CLEAR`, `ATTACHMENT`, `EMOTICON`, `SLOW`, `BAN`.
   Ich format znamy tylko z kodu klienta. Trwający dwugodzinny podsłuch (`capture-20261205-2059.log`) może jeszcze złapać `i18n` (prezenty).
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- Znaczniki `poorchat.net/status`, `i18n`, `pin`, `shadowban`, `cap-notify` nie wystąpiły w ruchu — format tylko z kodu klienta (M5).
+- Komendy `CLEAR`, `ATTACHMENT`, `EMOTICON`, `SLOW`, `BAN` nie wystąpiły — format tylko z kodu klienta (M5).
+- `BLOCKS` i `SETTINGS` przychodzą po `AUTHORIZATION` (research 09) — szczegóły pól przy implementacji (M1/M5).
 
 ## Wpływ na ADR
 ADR-0002 (czy `senpai` obsłuży te znaczniki bez dużych zmian).

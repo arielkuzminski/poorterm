@@ -38,6 +38,7 @@ class EnsureAllowedTest(unittest.TestCase):
             "JOIN #pancernik",
             "QUIT :bye",
             "PRIVMSG Poorchat :LOGIN Wotan91 secret",
+            "AUTHORIZATION abc.def-ghi",
         ]:
             ensure_allowed(line)  # nie rzuca wyjątku
 
@@ -69,6 +70,12 @@ class RedactTest(unittest.TestCase):
         line = "@msgid=e1 :Guest!Guest@Guest.poorchat.net PRIVMSG Poorchat :LOGIN Wotan91 s3cr3t"
         self.assertEqual(redact(line),
                          "@msgid=e1 :Guest!Guest@Guest.poorchat.net PRIVMSG Poorchat :LOGIN Wotan91 ***")
+
+    def test_hides_authorization_token(self):
+        self.assertEqual(redact("AUTHORIZATION abc.def-ghi"), "AUTHORIZATION ***")
+
+    def test_hides_authorization_token_in_server_echo(self):
+        self.assertEqual(redact("@msgid=e1 :Guest!G@G AUTHORIZATION :abc.def"), "@msgid=e1 :Guest!G@G AUTHORIZATION ***")
 
     def test_leaves_other_lines_untouched(self):
         self.assertEqual(redact("JOIN #pancernik"), "JOIN #pancernik")

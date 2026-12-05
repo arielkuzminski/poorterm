@@ -1,6 +1,6 @@
 # 03 — Emotki
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Ustalić, skąd brać listę i obrazki emotek, jakie mają formaty i rozmiary oraz jak je rozpoznawać
@@ -79,6 +79,10 @@ Skrypt `scripts/fetch_emotes` powstanie po dostarczeniu adresów. Teraz ustalamy
   (okno wyboru: `channelEmoticonNames`, podpowiadanie: `!channel.emoticons.find(name)`).
 - **Lokalna kopia:** `scripts/fetch_emotes.py` pobrał 542 emotki (4x) do `assets/emotes/<sekcja>/` (`poorchat` 158, `pancernik` 66,
   `biedaczattv` 318; animowanych 258) z `manifest.json`; drugie uruchomienie pomija wszystko dzięki 304.
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- Zasady widoczności emotek `subscribers_only` — żadna w `#pancernik` nie jest tak oznaczona (M3).
 
 ## Wpływ na ADR
 ADR-0006 (lokalna kopia vs pobieranie na żądanie).

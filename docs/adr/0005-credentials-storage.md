@@ -1,8 +1,8 @@
 # ADR-0005: Przechowywanie danych logowania
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05)
 - **Data:** 2026-12-04
-- **Aktualizacja:** 2026-12-05 (proponowana decyzja, czeka na akceptację użytkownika)
+- **Aktualizacja:** 2026-12-05 (decyzja zaakceptowana przez użytkownika)
 - **Powiązany research:** [09 — logowanie i sesja](../research/09-auth-and-session.md), [01 — protokół](../research/01-protocol-and-tags.md)
 
 ## Kontekst
@@ -41,7 +41,7 @@ Co ustalił research 01/09:
 - Prostota konfiguracji dla jednego użytkownika.
 
 ## Decyzja
-**Proponowana decyzja (czeka na akceptację użytkownika):** **opcja 4 jako docelowa, opcje 1/2 jako etap przejściowy w M1.**
+**Decyzja (zaakceptowana 2026-12-05):** **opcja 4 jako docelowa, opcje 1/2 jako etap przejściowy w M1.**
 
 1. **Początek M1:** logowanie przez `LOGIN` z hasłem z `~/.config/poorterm/env` (`600`) albo ze zmiennych środowiskowych —
    to już działa i jest sprawdzone podsłuchem, więc czat tekstowy nie czeka na ustalenia o tokenie.
@@ -68,6 +68,13 @@ Uzasadnienie względem kryteriów:
   - klient REST (i tak potrzebny do ostatnich 50 wiadomości) z obsługą `POST /api/auth/login` i 402;
   - ponowne łączenie używa zapisanego tokenu, bez ponownego pytania o hasło.
 - **M2–M4:** ten sam token do starszej historii (`direction=up`) i — jeśli wejdzie w zakres — wysyłania załączników.
+- **Zweryfikowane 2026-12-05** (`scripts/auth_token.py`, za zgodą użytkownika):
+  - `POST /api/auth/login {name,password}` → 200 `{token}` od razu, **bez kodu 402** (konto już zweryfikowane); brak captchy.
+  - Token nieprzezroczysty (456 znaków alfanumerycznych, nie JWT) — daty ważności nie da się odczytać z treści.
+  - REST: nagłówek `Authorization: <token>` (bez `Bearer`); `GET /api/users/@me` → `{id,name,email,created_at}`;
+    starsza historia (`direction=up`) bez tokenu 401, z tokenem 200 (100 wiadomości).
+  - IRC: `AUTHORIZATION <token>` po `001` → `NICK <nazwa>`, potem od razu **`BLOCKS` i `SETTINGS`** (po `LOGIN` ich nie ma). Brak echa komendy.
+  - Błędny token: **cisza** (zostaje `Guest`, może wejść na kanał jako gość) — jak błędny `LOGIN`; potrzebny limit czasu.
 - **Do weryfikacji w M1** (na koncie użytkownika, za zgodą, bez wysyłania wiadomości na kanał):
   - czas życia tokenu i czy wygasa po bezczynności, po zmianie hasła albo po wylogowaniu w przeglądarce;
   - odpowiedź serwera na poprawny i błędny `AUTHORIZATION` (treść, kod, czy rozłącza);

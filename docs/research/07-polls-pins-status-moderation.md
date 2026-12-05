@@ -1,6 +1,6 @@
 # 07 — Ankiety, przypięte, status, moderacja
 
-**Status:** w toku
+**Status:** zakończony (2026-12-05, z pytaniami otwartymi niżej)
 
 ## Cel
 Obsłużyć funkcje kanału widoczne dla zwykłego użytkownika: ankiety z głosowaniem, przypięte
@@ -92,6 +92,13 @@ Użytkownik utworzył 3 ankiety i głosował w przeglądarce; podsłuch na tym s
 - Komendy z kropką (`.pollvote`, `.votemessage`, `.removemessage`) nie wracają jako echo i nie trafiają na kanał.
 - **Wniosek dla klienta:** odmowy przychodzą bez odpowiedzi, więc UI nie może czekać na potwierdzenie — po kilku sekundach bez zdarzenia cofa stan
   (np. zaznaczony głos) i pokazuje „serwer nie przyjął”.
+
+### Pytania otwarte po M0
+Nie blokują M1; wracamy do nich w podanym etapie.
+- Przypięcie na żywo — konto nie ma uprawnień; format z kodu klienta (M5).
+- Kiedy `CLEARMESSAGE` ma znacznik `poorchat.net/clear` („usunięta przez X”) — nie wystąpił (M5).
+- Co przy ankiecie `voters_only` dostają inni użytkownicy — wymaga drugiego konta (M5).
+- Schemat `SLOW` (klient go nie czyta) — tryb wolny obsłużyć przez `MODE +s` i i18n (M5).
 
 ## Wpływ na ADR
 Brak.

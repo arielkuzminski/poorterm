@@ -1,8 +1,8 @@
 # ADR-0006: Źródło emotek
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05)
 - **Data:** 2026-12-04
-- **Aktualizacja:** 2026-12-05 (proponowana decyzja, czeka na akceptację użytkownika)
+- **Aktualizacja:** 2026-12-05 (decyzja zaakceptowana przez użytkownika)
 - **Powiązany research:** [03 — emotki](../research/03-emotes.md), [08 — grafika w terminalu](../research/08-terminal-graphics.md)
 
 ## Kontekst
@@ -39,11 +39,14 @@ Co ustalił research 03:
 - Czas startu klienta i zużycie dysku.
 
 ## Decyzja
-**Proponowana decyzja (czeka na akceptację użytkownika):** opcja 3 — **hybryda**: listy z API, obrazki leniwie, pamięć podręczna na dysku z `ETag`.
+**Decyzja (zaakceptowana 2026-12-05):** opcja 3 — **hybryda**: listy z API, obrazki leniwie, pamięć podręczna na dysku z `ETag`.
 
 - Przy starcie: lista globalna, przy wejściu na kanał: lista kanału (`/api/channels?name=<nazwa>` → id → `/emoticons`).
   Odpowiedzi zapisane w `~/.cache/poorterm/emotes/` i odświeżane warunkowo (`If-None-Match`); bez sieci — ostatnia zapisana lista.
 - Zestaw kanału = globalne + kanałowe, **kanałowa wygrywa** przy tej samej nazwie; komenda `EMOTICON` zmienia zestaw kanału w pamięci.
+- **Uzupełnienie użytkownika przy akceptacji:** przy wejściu na kanał klient **pobiera w tle cały zestaw emotek kanału i globalnych**
+  (w używanej skali, z limitem równoległości i warunkowo przez `ETag`/304), żeby emotki były od razu, a nie dopiero po pierwszym wystąpieniu.
+  Pobieranie leniwe zostaje jako zapas dla emotek dodanych na żywo (`EMOTICON`) i gdy pobieranie w tle jeszcze trwa.
 - Obrazek pobierany przy pierwszym wystąpieniu w widocznej wiadomości (albo w podpowiedziach), zapisany jako
   `~/.cache/poorterm/emotes/img/<file>/<skala>` z `ETag`; dopóki go nie ma, wyświetlany jest tekst nazwy.
 - Skala do pobierania zależy od wysokości emotki (decyzja UX w M3, ADR-0003): przy komórce 10×20 px 1 wiersz → `1x` (28 px, pomniejszone),
@@ -53,7 +56,7 @@ Uzasadnienie względem kryteriów:
 - Endpointy są publiczne, więc nie ma powodu utrzymywać ręcznie odświeżanej kopii (opcja 1) — a zestawy per kanał i `EMOTICON`
   i tak by ją szybko zdezaktualizowały.
 - Start: dwa małe zapytania JSON, przy niezmienionym zestawie 304; listy z dysku pozwalają wystartować offline.
-- Dysk: zamiast całego zestawu 4x (22 MiB dla dwóch kanałów, więcej z `#biedaczattv`) tylko emotki, które faktycznie pojawiły się na czacie, w jednej skali.
+- Dysk (przed uzupełnieniem o pobieranie w tle): zamiast całego zestawu 4x (22 MiB dla dwóch kanałów, więcej z `#biedaczattv`) tylko emotki, które faktycznie pojawiły się na czacie, w jednej skali.
 
 ## Konsekwencje
 - **M1:** klient REST z obsługą `ETag`/304 (wspólny z historią z research 09); id kanału z `/api/channels?name=` (potrzebne też do historii i CDN).

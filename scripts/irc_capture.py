@@ -5,8 +5,8 @@
 wchodzi na kanał i zapisuje surowe linie do cache/capture-*.log.
 
 Tylko odczyt: każda linia wychodząca przechodzi przez ensure_allowed(), który
-odrzuca wszystko poza rejestracją, logowaniem, JOIN, PONG i QUIT.
-Hasło nigdy nie trafia do logu (redact()).
+odrzuca wszystko poza rejestracją, logowaniem (LOGIN, AUTHORIZATION), JOIN, PONG i QUIT.
+Hasło i token nigdy nie trafiają do logu (redact()).
 
 Użycie:
     python3 scripts/irc_capture.py [--channel '#pancernik'] [--duration 3600] [--caps all|lista]
@@ -30,7 +30,9 @@ SERVICE = "Poorchat"
 _LOGIN_RE = re.compile(rf"^(PRIVMSG {SERVICE} :LOGIN \S+) .*$")
 # Bez kotwicy: serwer z CAP echo-message odsyła linię LOGIN z prefiksem i znacznikami.
 _LOGIN_ANYWHERE_RE = re.compile(rf"(PRIVMSG {SERVICE} :LOGIN \S+) .*$")
-_ALLOWED_COMMANDS = {"CAP", "USER", "PONG", "JOIN", "QUIT"}
+# AUTHORIZATION <token> — logowanie tokenem REST (research 09, ADR-0005).
+_AUTH_ANYWHERE_RE = re.compile(r"(\bAUTHORIZATION) :?\S+")
+_ALLOWED_COMMANDS = {"CAP", "USER", "PONG", "JOIN", "QUIT", "AUTHORIZATION"}
 
 
 class ReadOnlyViolation(Exception):
@@ -56,7 +58,7 @@ def is_login_reply(msg) -> bool:
 
 
 def redact(line: str) -> str:
-    return _LOGIN_ANYWHERE_RE.sub(r"\1 ***", line)
+    return _AUTH_ANYWHERE_RE.sub(r"\1 ***", _LOGIN_ANYWHERE_RE.sub(r"\1 ***", line))
 
 
 class Capture:

@@ -1,8 +1,8 @@
 # ADR-0004: Obsługa filmów i streamów
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05)
 - **Data:** 2026-12-04
-- **Aktualizacja:** 2026-12-05 (proponowana decyzja, czeka na akceptację użytkownika)
+- **Aktualizacja:** 2026-12-05 (decyzja zaakceptowana przez użytkownika)
 - **Powiązany research:** [05 — filmy i osadzenia](../research/05-video-and-embeds.md), [04 — obrazki i załączniki](../research/04-images-and-attachments.md)
 
 ## Kontekst
@@ -56,7 +56,7 @@ Co ustalił research 04/05:
 - Czy rozwiązanie wymaga instalowania czegoś na Windowsie.
 
 ## Decyzja
-**Proponowana decyzja (czeka na akceptację użytkownika):** opcja 1 jako domyślna — **karta z miniaturą z `EMBED`
+**Decyzja (zaakceptowana 2026-12-05):** opcja 1 jako domyślna — **karta z miniaturą z `EMBED`
 i jeden klawisz otwierający adres w domyślnej przeglądarce Windows** — z **konfigurowalnym poleceniem odtwarzacza**
 (opcja 2) jako drugim, opcjonalnym klawiszem.
 
