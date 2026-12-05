@@ -18,6 +18,10 @@ const SKIPPED_CAP: &str = "poorchat.net/shadowban";
 const CAP_CHUNK_LIMIT: usize = 400;
 /// Limit czasu na logowanie liczony od `001`.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Czas oczekiwania na `CAP LS`, po którym wysyłamy `CAP END` bez negocjacji.
+const CAP_LS_TIMEOUT: Duration = Duration::from_secs(5);
+/// Czas oczekiwania na ACK/NAK po ostatnim `CAP REQ`, po którym wysyłamy `CAP END`.
+const CAP_REQ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Dane logowania. Sekrety nigdy nie trafiają do `Debug`.
 pub enum Auth {
@@ -92,7 +96,13 @@ pub struct Session {
     cap_requested: bool,
     cap_ended: bool,
     nick: Option<String>,
+    /// Nick tymczasowy nadany przez serwer w `001` (np. `Guest123`).
+    temp_nick: Option<String>,
     auth_deadline: Option<Instant>,
+    /// Chwila pierwszego zdarzenia (start odliczania `CAP LS`).
+    registering_since: Option<Instant>,
+    /// Termin awaryjnego `CAP END`.
+    cap_deadline: Option<Instant>,
 }
 
 fn cap_name(item: &str) -> &str {
@@ -129,7 +139,10 @@ impl Session {
             cap_requested: false,
             cap_ended: false,
             nick: None,
+            temp_nick: None,
             auth_deadline: None,
+            registering_since: None,
+            cap_deadline: None,
         }
     }
 
@@ -146,6 +159,7 @@ impl Session {
     }
 
     pub fn on_message(&mut self, msg: &RawMessage, now: Instant) -> Vec<SessionOut> {
+        self.registering_since.get_or_insert(now);
         if msg.command == "PING" {
             let token = msg.params.last().map_or("", String::as_str);
             return vec![SessionOut::Send(format!("PONG :{token}"))];
@@ -154,8 +168,8 @@ impl Session {
             return Vec::new();
         }
         match msg.command.as_str() {
-            "CAP" => self.on_cap(msg),
-            "001" => self.on_welcome(now),
+            "CAP" => self.on_cap(msg, now),
+            "001" => self.on_welcome(msg, now),
             "NOTICE" => self.on_notice(msg),
             "NICK" => self.on_nick(msg),
             "JOIN" => self.on_join(msg),
@@ -165,6 +179,15 @@ impl Session {
 
     /// Wywoływać okresowo; po upływie limitu logowania zgłasza `AuthFailed`.
     pub fn on_tick(&mut self, now: Instant) -> Vec<SessionOut> {
+        let since = *self.registering_since.get_or_insert(now);
+        if self.state == SessionState::Registering && !self.cap_ended {
+            let deadline = self.cap_deadline.unwrap_or(since + CAP_LS_TIMEOUT);
+            if now >= deadline {
+                // serwer nie dokończył negocjacji CAP — kończymy ją bezwarunkowo
+                self.cap_requested = true;
+                return self.end_cap();
+            }
+        }
         if self.state == SessionState::Authenticating
             && self.auth_deadline.is_some_and(|deadline| now >= deadline)
         {
@@ -174,7 +197,7 @@ impl Session {
         Vec::new()
     }
 
-    fn on_cap(&mut self, msg: &RawMessage) -> Vec<SessionOut> {
+    fn on_cap(&mut self, msg: &RawMessage, now: Instant) -> Vec<SessionOut> {
         let Some(sub) = msg.params.get(1) else {
             return Vec::new();
         };
@@ -199,6 +222,7 @@ impl Session {
                     return self.end_cap();
                 }
                 self.pending = wanted.iter().cloned().collect();
+                self.cap_deadline = Some(now + CAP_REQ_TIMEOUT);
                 chunk_caps(&wanted, CAP_CHUNK_LIMIT)
                     .into_iter()
                     .map(|chunk| SessionOut::Send(format!("CAP REQ :{chunk}")))
@@ -228,10 +252,11 @@ impl Session {
         vec![SessionOut::Send("CAP END".to_string())]
     }
 
-    fn on_welcome(&mut self, now: Instant) -> Vec<SessionOut> {
+    fn on_welcome(&mut self, msg: &RawMessage, now: Instant) -> Vec<SessionOut> {
         if self.state != SessionState::Registering {
             return Vec::new();
         }
+        self.temp_nick = msg.params.first().cloned();
         self.state = SessionState::Authenticating;
         self.auth_deadline = Some(now + AUTH_TIMEOUT);
         let line = match &self.auth {
@@ -268,22 +293,25 @@ impl Session {
         let Some(new_nick) = msg.params.first() else {
             return Vec::new();
         };
-        let from_guest = msg
-            .nick()
-            .is_some_and(|n| n.to_ascii_lowercase().starts_with("guest"));
-        if self.state == SessionState::Authenticating
+        let Some(from) = msg.nick() else {
+            return Vec::new();
+        };
+        let from_temp = self.temp_nick.as_deref() == Some(from);
+        if from_temp
+            && self.state == SessionState::Authenticating
             && matches!(self.auth, Auth::Token(_))
-            && from_guest
-            && !new_nick.to_ascii_lowercase().starts_with("guest")
+            && new_nick != from
         {
+            self.temp_nick = None;
             return self.finish_auth(new_nick.clone());
         }
-        // późniejsza zmiana nicka po `LOGIN` (wielkość liter z konta) albo z `Guest`
-        let is_own = match (&self.nick, msg.nick()) {
-            (Some(own), Some(from)) => own.eq_ignore_ascii_case(from) || from_guest,
-            _ => false,
-        };
-        if is_own {
+        // zmiana własnego nicka: z nicka tymczasowego (po `LOGIN`) albo z bieżącego
+        let from_current = self
+            .nick
+            .as_deref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(from));
+        if from_temp || from_current {
+            self.temp_nick = None;
             self.nick = Some(new_nick.clone());
         }
         Vec::new()
@@ -447,7 +475,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(s.state(), SessionState::Authenticating);
-        let out = s.on_message(&msg(":Guest123!u@h NICK :Wotan"), now);
+        let out = s.on_message(&msg(":Guest!u@h NICK :Wotan"), now);
         assert_eq!(
             out,
             [
@@ -520,6 +548,64 @@ mod tests {
         assert!(s.on_message(&msg(&ack), now).is_empty());
         let nak = format!(":srv CAP * NAK :{}", tail.join(" "));
         assert_eq!(sent(&s.on_message(&msg(&nak), now)), ["CAP END"]);
+    }
+
+    #[test]
+    fn missing_cap_ack_ends_cap_after_timeout() {
+        let now = Instant::now();
+        let mut s = token_session();
+        s.start();
+        let out = s.on_message(&msg(":srv CAP * LS :a b"), now);
+        assert_eq!(sent(&out), ["CAP REQ :a b"]);
+        // ACK tylko dla jednego capa
+        s.on_message(&msg(":srv CAP * ACK :a"), now);
+        assert!(s.on_tick(now + Duration::from_millis(1900)).is_empty());
+        let out = s.on_tick(now + Duration::from_millis(2100));
+        assert_eq!(sent(&out), ["CAP END"]);
+        assert!(s.on_tick(now + Duration::from_secs(3)).is_empty());
+    }
+
+    #[test]
+    fn silent_cap_ls_ends_cap_after_timeout() {
+        let now = Instant::now();
+        let mut s = token_session();
+        s.start();
+        assert!(s.on_tick(now).is_empty());
+        assert!(s.on_tick(now + Duration::from_millis(4900)).is_empty());
+        let out = s.on_tick(now + Duration::from_millis(5100));
+        assert_eq!(sent(&out), ["CAP END"]);
+        assert_eq!(s.state(), SessionState::Registering);
+    }
+
+    #[test]
+    fn foreign_guest_nick_change_is_ignored() {
+        let now = Instant::now();
+        let mut s = token_session();
+        register(&mut s, now);
+        // obcy użytkownik Guest999 nie kończy logowania
+        assert!(
+            s.on_message(&msg(":Guest999!u@h NICK :inny"), now)
+                .is_empty()
+        );
+        assert_eq!(s.state(), SessionState::Authenticating);
+        s.on_message(&msg(":Guest!u@h NICK :Wotan"), now);
+        assert_eq!(s.state(), SessionState::Joining);
+        // zmiana nicka obcego Guest nie rusza naszego nicka
+        s.on_message(&msg(":Guest777!u@h NICK :cudzy"), now);
+        let out = s.on_message(&msg(":Wotan!u@h JOIN #test"), now);
+        assert_eq!(out, [SessionOut::Joined]);
+    }
+
+    #[test]
+    fn foreign_guest_nick_change_keeps_password_nick() {
+        let now = Instant::now();
+        let mut s = password_session();
+        register(&mut s, now);
+        s.on_message(&msg(":Poorchat NOTICE Guest LOGIN :correctly logged"), now);
+        s.on_message(&msg(":Guest999!u@h NICK :inny"), now);
+        s.on_message(&msg(":Guest!u@h NICK :Tester2"), now);
+        let out = s.on_message(&msg(":Tester2!u@h JOIN #test"), now);
+        assert_eq!(out, [SessionOut::Joined]);
     }
 
     #[test]
