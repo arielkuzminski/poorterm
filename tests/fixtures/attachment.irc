@@ -1,0 +1,3 @@
+@poorchat.net/attachment=[{"id":\s"att1",\s"image":\s[{"height":\s332,\s"signed_url":\s"https://attachments.poorchat.net/s/att1.png",\s"url":\s"https://cdn.poorchat.net/attachments/24/u1/image.png",\s"width":\s704}],\s"name":\s"image.png",\s"size":\s435072,\s"type":\s"image",\s"url":\s"https://cdn.poorchat.net/attachments/24/u1/image.png"}];msgid=dddddddd-f0db-11f1-8de3-e3bdb1d95089 :nick1!nick1@nick1.poorchat.net PRIVMSG #kanal :
+@msgid=eeeeeeee-f0db-11f1-8de3-e3bdb1d95089 :srv.poorchat.net ATTACHMENT #kanal :{"id": "att2", "type": "file", "name": "notatki.txt", "size": 12, "url": "https://cdn.poorchat.net/attachments/24/u2/notatki.txt"}
+@poorchat.net/attachment=nie-json;msgid=ffffffff-f0db-11f1-8de3-e3bdb1d95089 :nick1!nick1@nick1.poorchat.net PRIVMSG #kanal :

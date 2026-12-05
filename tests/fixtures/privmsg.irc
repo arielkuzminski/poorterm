@@ -1,0 +1,4 @@
+:srv.poorchat.net 001 Guest :Welcome to the Poorchat
+@poorchat.net/user-id=1001;poorchat.net/color=#A813FF;poorchat.net/subscription={"months":\s7,\s"badge":\s2};poorchat.net/subscriptiongifter={"months":\s3,\s"badge":\snull,\s"week_position":\snull};msgid=11111111-f0db-11f1-8de3-e3bdb1d95089 :nick1!nick1@nick1.poorchat.net PRIVMSG #kanal :cześć wszystkim
+@msgid=22222222-f0db-11f1-8de3-e3bdb1d95089;label=abc12345 :nick2!nick2@nick2.poorchat.net PRIVMSG #kanal :bez kolorów
+@poorchat.net/color=zly;poorchat.net/subscription=to-nie-json;poorchat.net/user-id=nie-liczba :nick3!nick3@nick3.poorchat.net PRIVMSG #kanal :śmieciowe znaczniki

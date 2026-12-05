@@ -1,0 +1,10 @@
+:srv.poorchat.net 005 nick9 CHANTYPES=#& :are supported by this server
+:srv.poorchat.net DZIWNA #kanal :co to
+:srv.poorchat.net EMOTICON #kanal add :{"name": "kekw", "file": "kekw1", "subscribers_only": false}
+:srv.poorchat.net EMOTICON #kanal add :nie-json
+:srv.poorchat.net SETTINGS :{"hide_blocked_lines": true}
+:srv.poorchat.net BLOCKS :[{"name": "nick7", "expires_at": null}, {"name": "nick8", "expires_at": 1}]
+:srv.poorchat.net BLOCKS :to-nie-json
+@poorchat.net/i18n={"name":\s"gift_subscription",\s"values":\s{"user":\s"nick1",\s"months":\s3}} :srv.poorchat.net NOTICE #kanal :ignorowane
+:srv.poorchat.net NOTICE #kanal :ogłoszenie bez znacznika
+ERROR :Closing Link

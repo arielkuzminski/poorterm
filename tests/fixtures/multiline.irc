@@ -1,0 +1,5 @@
+@msgid=77777777-f0db-11f1-8de3-e3bdb1d95089;poorchat.net/user-id=1003;poorchat.net/color=#00FF00;label=lbl00001 :nick4!nick4@nick4.poorchat.net BATCH +ml1 multiline #kanal
+@batch=ml1 :nick4!nick4@nick4.poorchat.net PRIVMSG #kanal :linia pierwsza
+@batch=ml1 :nick4!nick4@nick4.poorchat.net PRIVMSG #kanal :linia druga,
+@multiline-concat;batch=ml1 :nick4!nick4@nick4.poorchat.net PRIVMSG #kanal : a dalej sklejona z poprzednią
+:srv.poorchat.net BATCH -ml1
