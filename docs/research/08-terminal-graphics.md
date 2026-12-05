@@ -44,6 +44,12 @@ Odpowiedzi na pytania 1–6 z zrzutami ekranu i pomiarami, rekomendacja dla ADR-
 - **Pytanie 5:** 200 emotek 20×20 rysuje się płynnie; 362 ms to narzut `bash` (podproces na emotkę), nie terminala.
 - Emotka 1-wierszowa ma dokładnie wysokość komórki, więc emotki w sąsiednich liniach stykają się w pionie —
   do rozważenia 1–2 px marginesu (np. obrazek 18 px w komórce 20 px).
+
+### Prawdziwe emotki przez `img2sixel` 1.10.3 (2026-12-05, `cache/screens/emote-demo.png`)
+- 20 px (1 wiersz): emotki rozpoznawalne, ale małe; 40 px (2 wiersze): wyraźnie czytelniejsze — wybór wysokości to decyzja UX dla M3.
+- Kilka emotek 2-wierszowych z rzędu układa się „schodkami”: po obrazku na R wierszy kursor jest w jego ostatnim wierszu,
+  więc przed następną emotką trzeba cofnąć go o R−1 wierszy (`CSI n A`) albo trzymać tekst w dolnym wierszu.
+- Przezroczystość PNG jest spłaszczana do czarnego tła; na ciemnym motywie prawie niewidoczne.
 - Zostaje: pytanie 6 (`ratatui-image` w praktyce, przewijanie wewnątrz TUI, nie historii okna) i 7 (`tmux`).
 
 ## Wpływ na ADR
