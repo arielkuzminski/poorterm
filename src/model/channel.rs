@@ -18,6 +18,8 @@ pub const ORPHAN_TTL: Duration = Duration::from_secs(10);
 pub const ORPHAN_CAP: usize = 64;
 /// Najdłuższy tekst wysyłanej wiadomości (limit `multiline max-bytes`).
 pub const MAX_SEND_BYTES: usize = 4096;
+/// Litery trybów rang użytkownika (`PREFIX=(qohv)~@%+`).
+const RANK_MODES: &str = "qohv";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserInfo {
@@ -107,7 +109,13 @@ impl Channel {
                 channel,
                 change,
                 nick: Some(nick),
-            } if self.is_this(channel) => apply_mode(&mut self.user_entry(nick).modes, change),
+            } if self.is_this(channel) => {
+                // dekoder zawsze wstawia parametr jako nick — przy trybach kanału (`+s 30`)
+                // to nie nick, więc wpis użytkownika powstaje tylko dla zmian rang
+                if change.chars().any(|c| RANK_MODES.contains(c)) {
+                    apply_mode(&mut self.user_entry(nick).modes, change);
+                }
+            }
             ServerEvent::Joined {
                 channel,
                 nick,
@@ -388,13 +396,14 @@ fn same_nick(a: &str, b: &str) -> bool {
 }
 
 /// `+o`, `-o`, `+ov-h` — litery dodane albo zdjęte z trybów jednego nicka.
+/// Litery spoza rang (`PREFIX=(qohv)`) są pomijane — to tryby kanału.
 fn apply_mode(modes: &mut String, change: &str) {
     let mut adding = true;
     for c in change.chars() {
         match c {
             '+' => adding = true,
             '-' => adding = false,
-            c if !c.is_ascii_alphabetic() => {}
+            c if !RANK_MODES.contains(c) => {}
             c if adding => {
                 if !modes.contains(c) {
                     modes.push(c);
@@ -989,6 +998,49 @@ mod tests {
         upper.target = "#K".into();
         ch.apply(&ev(upper), t0);
         assert_eq!(ch.timeline.len(), 2);
+    }
+
+    #[test]
+    fn channel_mode_with_param_creates_no_user() {
+        let mut ch = channel();
+        let t0 = Instant::now();
+        let mode = |change: &str, nick: &str| ServerEvent::Mode {
+            channel: "#k".into(),
+            change: change.into(),
+            nick: Some(nick.into()),
+        };
+        // tryby kanału z parametrem (CHANMODES=,,slKP): parametr to nie nick
+        ch.apply(&mode("+s", "30"), t0);
+        ch.apply(&mode("+l", "5"), t0);
+        ch.apply(&mode("-K", "x"), t0);
+        assert!(!ch.users.contains_key("30"));
+        assert!(!ch.users.contains_key("5"));
+        assert!(!ch.users.contains_key("x"));
+        assert!(ch.nicks_by_activity().is_empty());
+        // mieszana zmiana: liczą się tylko litery rang
+        ch.apply(&mode("+so", "nick1"), t0);
+        assert_eq!(ch.users["nick1"].modes, "o");
+    }
+
+    #[test]
+    fn echo_for_msgid_already_in_history_leaves_one_confirmed() {
+        let mut ch = channel();
+        let t0 = Instant::now();
+        let label = label_of(&ch.compose("hej", None, t0).unwrap());
+        let id = uuid_v1(1_700_000_000, 7);
+        // historia z REST przyszła przed echem i zawiera już tę wiadomość
+        let h = history_item(&id, 1_700_000_000, "me", "hej");
+        ch.timeline.merge_history(vec![Message::from_history(&h)]);
+        assert_eq!(ch.timeline.len(), 2);
+        let mut echo = chat_line("me", Some(&id), "hej");
+        echo.label = Some(label);
+        ch.apply(&ev(echo), t0 + Duration::from_millis(50));
+        let m = only(&ch);
+        assert_eq!(m.id.as_deref(), Some(id.as_str()));
+        assert_eq!(m.state, MessageState::Confirmed);
+        // oczekująca etykieta zdjęta z kolejki: tick nie zmienia niczego w Failed
+        ch.tick(t0 + ECHO_TIMEOUT * 2);
+        assert_eq!(only(&ch).state, MessageState::Confirmed);
     }
 
     #[test]
