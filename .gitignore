@@ -13,3 +13,6 @@ cache/
 # Artefakty budowania
 target/
 dist/
+
+# Python
+__pycache__/
