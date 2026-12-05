@@ -23,52 +23,81 @@ query() {
   printf '%q' "${reply}${terminator}"
 }
 
-# Kwadrat Sixel: kolor RGB w procentach, bok w pikselach (wielokrotność 6).
-sixel_square() {
-  local r=$1 g=$2 b=$3 size=$4 rows i out
-  rows=$(( size / 6 ))
-  out="${ESC}Pq\"1;1;${size};${size}#1;2;${r};${g};${b}#1"
-  for (( i = 0; i < rows; i++ )); do
-    out+="!${size}~"
-    (( i < rows - 1 )) && out+="-"
+# Prostokąt Sixel w jednym kolorze (RGB w procentach), dowolna wysokość (pas Sixel = 6 px).
+sixel_rect() {
+  local r=$1 g=$2 b=$3 w=$4 h=$5 full rem i out last
+  full=$(( h / 6 )); rem=$(( h % 6 ))
+  out="${ESC}Pq\"1;1;${w};${h}#1;2;${r};${g};${b}#1"
+  for (( i = 0; i < full; i++ )); do
+    out+="!${w}~"
+    (( i < full - 1 || rem > 0 )) && out+="-"
   done
+  if (( rem > 0 )); then
+    last=$(printf "\\$(printf '%03o' $(( 63 + (1 << rem) - 1 )))")
+    out+="!${w}${last}"
+  fi
   printf '%s%s\\' "$out" "$ESC"
 }
 
-echo "=== poorterm term_probe $(date -Iseconds)"
+# Emotka: obrazek na `rows` wierszy i `cols` kolumn, potem kursor za obrazek (CUF).
+# Windows Terminal zostawia kursor na początku obrazka w jego ostatnim wierszu.
+emote() {
+  local r=$1 g=$2 b=$3 rows=${4:-1} cols
+  cols=$(( (rows * CELL_H + CELL_W - 1) / CELL_W ))
+  sixel_rect "$r" "$g" "$b" $(( cols * CELL_W )) $(( rows * CELL_H ))
+  printf '%s[%dC' "$ESC" "$cols"
+}
+
+echo "=== poorterm term_probe v2 $(date -Iseconds)"
 echo "TERM=$TERM WT_SESSION=${WT_SESSION:+tak} COLORTERM=${COLORTERM:-} cols=$(tput cols) lines=$(tput lines)"
 
 da1=$(query "${ESC}[c" c)
 echo "DA1:          $da1"
 case "$da1" in *";4;"*|*";4c"*) echo "Sixel w DA1:  TAK" ;; *) echo "Sixel w DA1:  NIE (atrybut 4 nieobecny)" ;; esac
-echo "Komórka px:   $(query "${ESC}[16t" t)   (oczekiwane ESC[6;<wys>;<szer>t)"
-echo "Okno px:      $(query "${ESC}[14t" t)   (oczekiwane ESC[4;<wys>;<szer>t)"
-echo "Okno znaki:   $(query "${ESC}[18t" t)"
+cell=$(query "${ESC}[16t" t)
+echo "Komórka px:   $cell"
+echo "Okno px:      $(query "${ESC}[14t" t)"
+CELL_H=$(sed -E 's/.*\[6;([0-9]+);([0-9]+)t.*/\1/' <<<"$cell"); CELL_W=$(sed -E 's/.*\[6;([0-9]+);([0-9]+)t.*/\2/' <<<"$cell")
+[[ $CELL_H =~ ^[0-9]+$ && $CELL_W =~ ^[0-9]+$ ]] || { CELL_H=20; CELL_W=10; echo "(nie odczytano komórki, przyjmuję 10x20)"; }
+echo "Przyjęta komórka: ${CELL_W}x${CELL_H} px"
 echo
 
-echo "=== Test 1: Sixel w linii tekstu (emotka 1 wiersz ~ 18 px, 2 wiersze ~ 36 px)"
-printf 'przed '; sixel_square 100 20 20 18; printf ' po (18 px)\n'
-printf 'przed '; sixel_square 20 80 100 36; printf ' po (36 px)\n'
-echo "Czy tekst „po” jest w tej samej linii, tuż za kwadratem? Zrób zrzut."
+echo "=== Test 1: emotki w linii tekstu"
+printf 'A: tekst '; emote 100 20 20; printf ' w środku '; emote 20 80 100; emote 100 80 0; printf ' dwie obok siebie, koniec\n'
+printf 'B: dwa wiersze '; emote 20 80 100 2; printf ' tekst za emotką 2-wierszową\n'
+printf 'C: ta linia nie powinna nachodzić na emotkę z B\n'
+echo "Oczekiwane: kolorowe kwadraty między słowami, nic nie zamazane. Zrób zrzut."
 echo
-read -r -p "Enter = Test 2 (przewijanie, 80 linii z obrazkami)..." _ < /dev/tty
+read -r -p "Enter = Test 2 (czyszczenie spacjami)..." _ < /dev/tty
 
-echo "=== Test 2: przewijanie"
+echo "=== Test 2: czyszczenie obrazka"
+printf 'zniknie za 1 s: '; emote 100 0 100; printf '\n'
+sleep 1
+printf '%s[1A%s[16C    \n' "$ESC" "$ESC"
+echo "Czy różowy kwadrat zniknął po nadpisaniu spacjami? (TAK/NIE)"
+echo
+read -r -p "Enter = Test 3 (przewijanie, 80 linii)..." _ < /dev/tty
+
+echo "=== Test 3: przewijanie"
 for i in $(seq 1 80); do
-  if (( i % 5 == 0 )); then
-    printf 'linia %02d ' "$i"; sixel_square 100 60 0 18; printf ' emotka\n'
+  if (( i % 3 == 0 )); then
+    printf 'linia %02d ' "$i"; emote 100 60 0; printf ' emotka '; emote 20 100 40; printf ' druga\n'
   else
     printf 'linia %02d zwykły tekst czatu, bez obrazków\n' "$i"
   fi
 done
-echo "Przewiń okno w górę i w dół (kółko myszy / Shift+PgUp)."
-echo "Czy kwadraty przesuwają się razem z tekstem? Czy zostają ślady? Zrób zrzut."
+echo "Przewiń w górę i w dół (kółko myszy / Shift+PgUp)."
+echo "Czy kwadraty przesuwają się razem z tekstem? Czy zostają ślady? Zrób zrzut po przewinięciu."
 echo
-read -r -p "Enter = Test 3 (wydajność: 200 obrazków)..." _ < /dev/tty
+read -r -p "Enter = Test 4 (wydajność)..." _ < /dev/tty
 
-echo "=== Test 3: wydajność"
+echo "=== Test 4: wydajność, 40 linii po 5 emotek"
 start=$(date +%s%N)
-for i in $(seq 1 200); do sixel_square $(( i % 100 )) 50 50 18; (( i % 20 == 0 )) && printf '\n'; done
+for i in $(seq 1 40); do
+  printf '%02d ' "$i"
+  for j in 1 2 3 4 5; do emote $(( (i * 7 + j * 20) % 100 )) 50 $(( j * 20 )); printf ' '; done
+  printf '\n'
+done
 end=$(date +%s%N)
-echo "200 obrazków 18 px: $(( (end - start) / 1000000 )) ms"
-echo "=== koniec — skopiuj wszystko od linii 'poorterm term_probe' do czatu"
+echo "200 emotek: $(( (end - start) / 1000000 )) ms (czas wysłania; czy rysowanie było płynne?)"
+echo "=== koniec — skopiuj wszystko od linii 'poorterm term_probe v2' do czatu"

@@ -1,6 +1,6 @@
 # 08 — Grafika w terminalu
 
-**Status:** szkielet
+**Status:** w toku
 
 ## Cel
 Sprawdzić w praktyce, jak rysować emotki i miniatury w Windows Terminal z WSL i co to kosztuje.
@@ -27,7 +27,15 @@ Sprawdzić w praktyce, jak rysować emotki i miniatury w Windows Terminal z WSL 
 Odpowiedzi na pytania 1–6 z zrzutami ekranu i pomiarami, rekomendacja dla ADR-0002 i ADR-0003.
 
 ## Wyniki
-_Puste._
+### Sonda v1 (`scripts/term_probe.sh`, WT 1.25, 2026-12-05)
+- **Pytanie 1:** DA1 = `ESC[?61;4;6;7;14;21;22;23;24;28;32;42;52c` — atrybut `4` jest, więc Sixel da się wykryć automatycznie.
+- **Pytanie 2:** `CSI 16 t` → komórka **10×20 px** (szer.×wys.); okno 1200×600 px = 120×30 znaków.
+  Emotka na 1 wiersz = 20×20 px = 2 kolumny; na 2 wiersze = 40×40 px = 4 kolumny.
+- **Pytanie 4 (ważne):** po narysowaniu obrazka WT **nie przesuwa kursora** — zostaje on w kolumnie początku
+  obrazka, w jego ostatnim wierszu. **Tekst wypisany w komórkach obrazka zamazuje go.**
+  Renderer musi po każdej emotce przesunąć kursor (`CSI n C`) o jej szerokość w kolumnach i rezerwować te komórki w buforze ekranu.
+- **Pytanie 5:** 200 małych obrazków wysłanych w 24 ms — przepustowość nie jest problemem.
+- Pytania 3 i 6 (przewijanie, artefakty) — test v1 nie dał odpowiedzi, bo obrazki zostały zamazane; powtórka sondą v2.
 
 ## Wpływ na ADR
 ADR-0002 i ADR-0003.
