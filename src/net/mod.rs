@@ -93,6 +93,7 @@ impl UreqHttp {
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(concat!("poorterm/", env!("CARGO_PKG_VERSION")))
             .http_status_as_error(false)
+            .max_redirects(0)
             .build()
             .into();
         Self { agent }
@@ -136,7 +137,10 @@ impl Http for UreqHttp {
         body: &serde_json::Value,
         headers: &[(&str, &str)],
     ) -> Result<HttpResponse, NetError> {
-        let mut req = self.agent.post(url).header("Content-Type", "application/json");
+        let mut req = self
+            .agent
+            .post(url)
+            .header("Content-Type", "application/json");
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -169,29 +173,18 @@ pub fn fetch_image(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Vec<
     if !host_allowed(url) {
         return Err(NetError::NotAllowed);
     }
-    let cached = cache.get(url);
-    let mut hdrs: Vec<(&str, &str)> = Vec::new();
-    if let Some((_, Some(etag))) = &cached {
-        hdrs.push(("If-None-Match", etag.as_str()));
-    }
-    let resp = http.get(url, &hdrs)?;
-    match resp.status {
-        304 => cached
-            .map(|(b, _)| b)
-            .ok_or_else(|| NetError::BadContent("304 bez wpisu w cache".into())),
-        200..=299 => {
-            let ct = resp.header("content-type").unwrap_or("");
-            if !ct.trim().to_ascii_lowercase().starts_with("image/") {
-                return Err(NetError::BadContent(format!("Content-Type: {ct}")));
-            }
-            if resp.body.len() > MAX_BODY {
-                return Err(NetError::TooLarge);
-            }
-            let _ = cache.put(url, resp.header("etag"), &resp.body);
-            Ok(resp.body)
+    cache::get_validated(http, cache, url, &host_allowed, &|ct, body| {
+        // `None` = treść z cache (zapisana już po walidacji Content-Type)
+        if let Some(ct) = ct
+            && !ct.trim().to_ascii_lowercase().starts_with("image/")
+        {
+            return Err(NetError::BadContent(format!("Content-Type: {ct}")));
         }
-        s => Err(NetError::Status(s)),
-    }
+        if body.len() > MAX_BODY {
+            return Err(NetError::TooLarge);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -308,7 +301,7 @@ mod tests {
 
     #[test]
     fn rejects_oversized_body() {
-        let data = vec![0u8; 100];
+        let data = [0u8; 100];
         assert!(matches!(
             read_limited(&data[..], 50),
             Err(NetError::TooLarge)
@@ -322,5 +315,30 @@ mod tests {
         let http = FakeHttp::new(vec![resp(404, "text/plain", None, b"nie")]);
         let r = fetch_image(&http, &cache_in(&dir), "https://static.poorchat.net/e/x");
         assert!(matches!(r, Err(NetError::Status(404))));
+    }
+
+    #[test]
+    fn redirect_to_foreign_or_http_host_is_rejected() {
+        for loc in ["https://evil.com/a.png", "http://static.poorchat.net/a.png"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut redirect = resp(302, "text/html", None, b"");
+            redirect.headers.push(("Location".into(), loc.into()));
+            let http = FakeHttp::new(vec![redirect, resp(200, "image/png", None, b"PNG")]);
+            let r = fetch_image(&http, &cache_in(&dir), "https://static.poorchat.net/e/a");
+            assert!(matches!(r, Err(NetError::NotAllowed)), "{loc}: {r:?}");
+            assert_eq!(http.seen_headers.lock().unwrap().len(), 1, "{loc}");
+        }
+    }
+
+    #[test]
+    fn redirect_to_allowed_host_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut redirect = resp(302, "text/html", None, b"");
+        redirect
+            .headers
+            .push(("Location".into(), "https://cdn.poorchat.net/b.png".into()));
+        let http = FakeHttp::new(vec![redirect, resp(200, "image/png", None, b"PNG")]);
+        let r = fetch_image(&http, &cache_in(&dir), "https://static.poorchat.net/e/a");
+        assert_eq!(r.unwrap(), b"PNG");
     }
 }
