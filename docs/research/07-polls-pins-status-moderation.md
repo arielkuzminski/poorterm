@@ -83,5 +83,15 @@ Użytkownik utworzył 3 ankiety i głosował w przeglądarce; podsłuch na tym s
   Wariantu „usunięta przez X” (`poorchat.net/clear`) nie widzieliśmy ani razu.
 - Przypięcia nie da się przetestować — konto nie ma uprawnień. Format znamy tylko z kodu.
 
+### Test wysyłania na `#pancernik3` (2026-12-05, `scripts/irc_send_test.py`, log `cache/sendtest-20261205-210054.log`)
+- **`.removemessage <msgid>` działa dla własnych wiadomości** zwykłego użytkownika → `CLEARMESSAGE #k <msgid>` bez znacznika, w ok. 5 ms.
+  Ponowne usunięcie tej samej wiadomości jest po cichu ignorowane.
+- **`.votemessage 1 <msgid>` na własnej wiadomości** — brak `VOTEMESSAGE` i brak komunikatu błędu (sprawdzone też drugim połączeniem). Serwer zapewne
+  nie pozwala oceniać własnych wiadomości, a odmowę przemilcza.
+- **Zmiana głosu w ankiecie** (`.pollvote 2 <msgid>` po wcześniejszym głosie na 1) — brak `POLLSTATE`, brak błędu: głosu nie da się zmienić.
+- Komendy z kropką (`.pollvote`, `.votemessage`, `.removemessage`) nie wracają jako echo i nie trafiają na kanał.
+- **Wniosek dla klienta:** odmowy przychodzą bez odpowiedzi, więc UI nie może czekać na potwierdzenie — po kilku sekundach bez zdarzenia cofa stan
+  (np. zaznaczony głos) i pokazuje „serwer nie przyjął”.
+
 ## Wpływ na ADR
 Brak.

@@ -54,5 +54,14 @@ Opisany cykl życia sesji: połączenie → logowanie → praca → rozłączeni
   Równolegle była otwarta sesja w przeglądarce, więc konto miało co najmniej 3 połączenia.
 - Subskrypcja kanału `#pancernik` (`channel_id: 24`) przychodzi też po wejściu na `#pancernik3` (id 36).
 
+### Testy wysyłania i logowania (2026-12-05, `scripts/irc_send_test.py`)
+- **Błędne logowanie (pytanie 1)** — sprawdzone na nieistniejącym koncie (losowy login i hasło, żeby nie ryzykować blokady Wotan91):
+  serwer **nie odpowiada wcale** — brak `NOTICE`, brak rozłączenia, przez 20 s połączenie zostaje jako `Guest`. Echo `LOGIN` (z hasłem!) przychodzi jak zwykle.
+  Klient musi więc mieć limit czasu na `NOTICE … LOGIN` (np. 5 s) i traktować ciszę jako błąd. Odpowiedź na złe hasło do istniejącego konta — nieznana.
+- **Seria 6 wiadomości co 0,3 s (pytanie 4)** przeszła w całości, bez ostrzeżeń i opóźnień (`msgid` w odstępach ok. 0,3 s). Limit jest wyższy;
+  większych serii nie testowaliśmy, żeby nie narazić konta.
+- Echo z `labeled-response` niesie `label` i `msgid` — klient może dopasować wysłaną wiadomość do jej `msgid` (potrzebne do odpowiedzi i usuwania).
+- `QUIT` kończy się `ERROR :Closing Link: … [Quit: <powód>]`.
+
 ## Wpływ na ADR
 ADR-0005.

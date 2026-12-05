@@ -32,5 +32,42 @@ Lista typów wideo z regułami rozpoznawania i sprawdzone polecenie otwierające
   `audio` — `audio[0].url`; `iframe` — ramka `iframe[0]` o podanych wymiarach; każdy inny typ (w praktyce `link`) — karta:
   dostawca, tytuł, opis, miniatura. Dla terminala wystarczy karta z miniaturą z `image[0]` i adres do otwarcia.
 
+### Podsłuch 2026-12-05 (18:37–20:03 UTC): 15 ramek `EMBED`
+Format: `@msgid=<msgid wiadomości z linkiem> :<serwer> EMBED #k :<json>`. Przychodzi 0,01–2,5 s po `PRIVMSG` z linkiem (linki do
+`poorchat.net` i `schedule.pancernik.info` od razu, strony zewnętrzne do 2,5 s — serwer je pobiera). Znacznika `poorchat.net/embed` nie ma — jest tylko komenda.
+
+| `type` | `provider` / domena | Liczba | `image[0]` | `video[0]` | Uwagi |
+|---|---|---|---|---|---|
+| `iframe` | — / `schedule.pancernik.info` | 4 | nie | nie | `iframe[0]` 1280×720; harmonogram streamów (m.in. w odpowiedzi bota na `.term`) |
+| `message` | — / `poorchat.net/channels/<kanał>/<msgid>` | 4 | nie | nie | **nowy typ**: pełny obiekt wiadomości z łańcuchem `parent` (patrz niżej) |
+| `link` | `YouTube` / `www.youtube.com` | 1 | tak (`i.ytimg.com/vi/<id>/maxresdefault.jpg`) | nie | `player[0].url` = `youtube.com/embed/<id>`, `color`, `title`, `description` |
+| `link` | `Twitch` / `www.twitch.tv` (klip) | 1 | tak (`static-cdn.jtvnw.net`) | nie | `card: "player"`, `player[0].url` = `clips.twitch.tv/embed?clip=…`, `_video: []` |
+| `link` | `Pancernik` / `pancernik.info` | 1 | nie | nie | `title`, `description`, `color` |
+| `link` | opis serwisu („Kolarstwo szosowe, …”) / `naszosie.pl` | 1 | tak | nie | `card: "summary"` — `provider` to dowolny tekst, nie słownik |
+| `image` | — / `cdn.7tv.app` | 1 | tak (`image/webp`) | nie | |
+| `image` | — / `static.klipy.com` (GIF) | 1 | tak (`image/webp`, animowany) | nie | |
+| `video` | — / `packaged-media.redd.it` | 1 | tak (klatka z MP4) | tak (`video/mp4`) | jedyny `video[0]` w próbce |
+
+Odpowiedzi na pytania:
+1. **Co niesie `EMBED`:** `type`, `url`, a zależnie od typu `title`, `description`, `provider`, `color`, `card`, `image[]` (`url`, `signed_url`, `type`, `width`, `height`),
+   `video[]` (`url`, `type`), `player[]` (`url`), `iframe[]` (`url`, `width`, `height`), `message` + `message_id`. Szerokość/wysokość `image[0]`
+   to już wymiary przeskalowanej miniatury (np. 704×396), nie oryginału.
+2. **Źródła wideo:** YouTube i Twitch przychodzą jako **`link` z `provider` i `player[0]`**, nie jako `video` — rozpoznajemy po `provider`
+   (albo po domenie `url`). `video` z `video[0]` dostają tylko bezpośrednie pliki (Reddit MP4). Kicka ani załączników MP4 przez `EMBED` nie było
+   (załącznik wideo przyszedł raz w znaczniku `poorchat.net/attachment`, research 04).
+3. **Miniatury:** brać z `image[0].signed_url` (pośrednik `external-1.poorchat.net`). `curl -sI` z User-Agent `poorterm-research` (10 zapytań):
+   wszystkie dostępne **bez logowania**, `HTTP/2 200`, `cache-control: public, max-age=31536000`, `access-control-allow-origin: *`.
+   `content-type` zgodny z `image[0].type`: `image/jpeg` (YouTube, Twitch, Reddit, naszosie.pl), `image/webp` (7TV, oraz GIF z Klipy przerobiony na animowany WebP, 2,2 MB).
+   Pośrednik zmniejsza obraz (YouTube `maxresdefault` 233 kB → 62 kB) i dla wideo z Reddita podaje klatkę JPEG.
+   Załączniki: `attachments.poorchat.net/…` (podpisany, 220 kB) i `cdn.poorchat.net/attachments/…` (oryginał, 435 kB) — oba publiczne, `image/png`.
+   Bezpośrednio `i.ytimg.com/…/maxresdefault.jpg` i `img.youtube.com/vi/<id>/mqdefault.jpg` (16 kB) też działają, ale `signed_url` wystarcza dla każdego dostawcy.
+   **Dekoder terminala musi obsłużyć JPEG, PNG i WebP (także animowany — wystarczy pierwsza klatka).**
+
+Typ `message` (link do wiadomości na Poorchacie): `message` to obiekt `{id, channel_id, created_at, type, message, user{id,name}, user_id,
+user_color, user_status ("h,v"), tags{poorchat.net/subscription, …}, attachments, embeds, poll, votes[{user, vote, created_at}], parent}`,
+gdzie `parent` to taki sam obiekt oryginału (albo `null`). Terminal może pokazać to jako cytat „nick: treść”.
+
+Pytania 4 i 5 (otwieranie z WSL, `mpv.exe` + `yt-dlp`) nie były jeszcze testowane.
+
 ## Wpływ na ADR
 ADR-0004.

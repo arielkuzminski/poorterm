@@ -48,5 +48,20 @@ Tabela: znacznik → znaczenie → sposób wyświetlenia w terminalu.
 - **Tryb `n`:** jest tylko w `/api/badges` (`{"mode":"n","file":"n"}`). Kod klienta go nie obsługuje, nie ma go w tłumaczeniach ani w `005`
   (`PREFIX=(qohv)`, `USERMODES=,,,ap`). Na razie ignorujemy.
 
+### Potwierdzenie na ruchu (podsłuch 2026-12-05, 18:37–20:03 UTC, 401 `PRIVMSG` z `user-id`)
+- **`poorchat.net/subscription`:** 346 wystąpień (343 `PRIVMSG` + 3 `BATCH +`), 39 różnych użytkowników. Zawsze dokładnie `{months, badge}`,
+  nigdy `week_position`. `months` 2–62 (mediana na użytkownika 35): 2–5 → 4 os., 6–11 → 1, 12–23 → 10, 24–47 → 12, ≥ 48 → 12.
+  `badge ≠ null` u **7 z 39** użytkowników (90 wiadomości), wartości 1, 12, 18, 36 — zawsze ≤ `months` (wybór niższej odznaki).
+  58 wiadomości z `user-id` nie ma znacznika — autor bez subskrypcji.
+- **`poorchat.net/subscriptiongifter`:** 139 wystąpień, 10 użytkowników, **zawsze razem z `subscription`**. Zawsze `{months, badge, week_position}`.
+  `months` (liczba podarowanych) 4–417; `badge` zawsze `null`. `week_position ≠ null` u 4 z 10 (56 wiadomości), wartości **2, 3, 4, 5** —
+  pozycja w tygodniowym rankingu nie kończy się na 3; odznakę `top_gift_N` dają tylko 1–3, dla 4+ liczy się próg `gifts`.
+- `user_channel_subscription` w `replymessage` ma tylko `{months, badge}` (bez danych darczyńcy) albo `null`.
+- **`SUBSCRIPTION`** po `JOIN` (5×) potwierdza listę pól. Na `#pancernik3` (`channel-id` 36) przyszła subskrypcja z `channel_id: 24` (`#pancernik`) —
+  kanał poboczny dziedziczy subskrypcje kanału głównego; `announce_available_at` był tam `null`.
+- **`NOTICE` z `poorchat.net/i18n`: nie wystąpił ani razu** (jedyne `NOTICE` to `LOGIN :You have been correctly logged in`).
+  Nazw `gift_subscription` / `community_gift_subscription` nie potwierdzono — w tym czasie nikt nie podarował subskrypcji.
+- Przykład: `@poorchat.net/user-id=<uid>;poorchat.net/color=#A813FF;msgid=…;poorchat.net/subscription={"months":\s62,\s"badge":\snull};poorchat.net/subscriptiongifter={"months":\s62,\s"badge":\snull,\s"week_position":\snull} :nick2!nick2@nick2.poorchat.net PRIVMSG #pancernik :…`
+
 ## Wpływ na ADR
 Brak.
