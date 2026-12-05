@@ -1,6 +1,6 @@
 # 01 — Protokół i znaczniki
 
-**Status:** szkielet
+**Status:** w toku
 
 ## Cel
 Pełna mapa tego, co serwer Poorchat wysyła i przyjmuje: CAP, znaczniki wiadomości, typy
@@ -38,7 +38,40 @@ komunikatów. To podstawa warstwy rozszerzeń.
 Tabela „CAP → znaczniki → komendy → przykład” bez pustych wierszy oraz specyfikacja escapowania.
 
 ## Wyniki
-_Puste._
+Źródła: analiza bundla `app.8c98a135.js` klienta WWW (2026-12-05, `cache/webclient/`, poza repo) oraz podsłuch IRC z 2026-12-05.
+
+### Klient WWW (2026-12-05)
+- Łączy się przez **WebSocket `wss://irc.poorchat.net`** z podprotokołem `base64`: każda ramka to base64 linii IRC w UTF-8 zakończonej `\r\n`.
+  To alternatywa dla TLS na 6697, z tym samym protokołem IRC.
+- Rejestracja: `CAP LS` → `CAP REQ` (wszystkie CAP poza `poorchat.net/shadowban`) → `CAP END` → `USER Poorchat 0 * :Poorchat`. **Bez `NICK`.**
+- Po `001`: `AUTHORIZATION <token>`, potem `JOIN #kanał` i `MODE #kanał` (stąd komunikat o braku uprawnień do trybów).
+- Każda wysyłana linia ma `@label=<8 znaków base36>`; z `echo-message` + `labeled-response` klient czeka na echo z tym samym `label` (odpowiedź na pytanie 6: tak).
+- Wiadomość wielowierszowa: `BATCH +<id> multiline #k` → linie `@batch=<id>[;multiline-concat] PRIVMSG` → `BATCH -<id>`. Limity z `CAP LS` (`max-bytes=4096,max-lines=24`).
+- Escapowanie wartości: `\`→`\\`, `;`→`\:`, spacja→`\s`, CR→`\r`, LF→`\n` (pełna specyfikacja IRCv3; parser `scripts/irctags.py` to obsługuje).
+
+### Komendy serwera spoza RFC (z kodu klienta)
+| Komenda | Format | Dotyczy |
+|---|---|---|
+| `SUBSCRIPTION` | `SUBSCRIPTION #k :<json>` | subskrypcja (potwierdzone w podsłuchu: przychodzi po `JOIN`) |
+| `EMOTICON` | `EMOTICON #k <akcja> :<json>` | zmiana zestawu emotek na żywo |
+| `ATTACHMENT` | `ATTACHMENT #k :<json>` (+ `msgid`) | załącznik dołączony później |
+| `EMBED` | `EMBED … <json>` | podgląd linku generowany przez serwer |
+| `POLLSTATE` | `POLLSTATE #k <msgid> :<json>` | stan ankiety |
+| `VOTEMESSAGE` | + znacznik `poorchat.net/vote` | ocena wiadomości |
+| `PINMESSAGE` | `PINMESSAGE #k pin|unpin <msgid> [json]` | przypięcie |
+| `CLEARMESSAGE` / `CLEAR` | `CLEARMESSAGE #k <msgid>`, `CLEAR #k <nick>` | usuwanie |
+| `BLOCKS` / `BLOCK` / `UNBLOCK` | `BLOCKS :[{name,expires_at}]` | blokady użytkownika |
+| `SETTINGS` | `SETTINGS :<json>` (w obie strony) | ustawienia konta na serwerze |
+| `SLOW`, `BAN`, `OPEN`/`CLOSE`/`READ` | — | stan kanału, rozmowy prywatne |
+
+### Podsłuch (2026-12-05)
+- Serwer przyjął wszystkie 22 żądane CAP (`ACK`).
+- **`echo-message` odsyła także `PRIVMSG Poorchat :LOGIN …` z hasłem** — każdy log ruchu przychodzącego musi to ukrywać (naprawione w `irc_capture.py`).
+- Po logowaniu serwer zmienia nick linią `@poorchat.net/user-id=…;poorchat.net/user-created-at=<unix> :Guest!… NICK <nick>`.
+- Przy `JOIN` przychodzi znacznik `poorchat.net/channel-id` (dla `#pancernik`: **24**).
+
+### Do potwierdzenia długim podsłuchem
+Pełna tabela „CAP → znaczniki → przykład surowej linii”, schematy JSON (`EMBED`, `ATTACHMENT`, `SUBSCRIPTION`, `SLOW`, `BAN`), akcje `EMOTICON`.
 
 ## Wpływ na ADR
 ADR-0002 (czy `senpai` obsłuży te znaczniki bez dużych zmian).

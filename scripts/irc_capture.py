@@ -28,6 +28,8 @@ HOST = "irc.poorchat.net"
 PORT = 6697
 SERVICE = "Poorchat"
 _LOGIN_RE = re.compile(rf"^(PRIVMSG {SERVICE} :LOGIN \S+) .*$")
+# Bez kotwicy: serwer z CAP echo-message odsyła linię LOGIN z prefiksem i znacznikami.
+_LOGIN_ANYWHERE_RE = re.compile(rf"(PRIVMSG {SERVICE} :LOGIN \S+) .*$")
 _ALLOWED_COMMANDS = {"CAP", "USER", "PONG", "JOIN", "QUIT"}
 
 
@@ -48,8 +50,13 @@ def ensure_allowed(line: str) -> None:
     raise ReadOnlyViolation(f"zabroniona komenda wychodząca: {command}")
 
 
+def is_login_reply(msg) -> bool:
+    """Odpowiedź serwisu na LOGIN: `NOTICE <nick> LOGIN :<treść>` (research 09)."""
+    return msg.command == "NOTICE" and "LOGIN" in msg.params[1:]
+
+
 def redact(line: str) -> str:
-    return _LOGIN_RE.sub(r"\1 ***", line)
+    return _LOGIN_ANYWHERE_RE.sub(r"\1 ***", line)
 
 
 class Capture:
@@ -88,7 +95,7 @@ class Capture:
             while b"\r\n" in self.buffer:
                 raw, self.buffer = self.buffer.split(b"\r\n", 1)
                 line = raw.decode("utf-8", errors="replace")
-                self.write_log("<<", line)
+                self.write_log("<<", redact(line))
                 msg = parse_line(line)
                 if msg.command == "PING":
                     self.send("PONG :" + (msg.params[-1] if msg.params else ""))
@@ -150,8 +157,7 @@ def run(args) -> int:
             break
     cap.send(f"PRIVMSG {SERVICE} :LOGIN {user} {password}")
     for msg in cap.lines(time.monotonic() + 30):
-        # Potwierdzenie i błąd logowania przychodzą jako NOTICE z „LOGIN” (research 09).
-        if msg.command == "NOTICE" and msg.params and "LOGIN" in msg.params[-1]:
+        if is_login_reply(msg):
             break
     cap.send(f"JOIN {args.channel}")
 

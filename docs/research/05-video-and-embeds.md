@@ -1,6 +1,6 @@
 # 05 — Filmy i osadzenia
 
-**Status:** szkielet
+**Status:** w toku
 
 ## Cel
 Ustalić, jak na czacie pojawiają się filmy i streamy oraz jak najprościej otworzyć je z terminala.
@@ -24,7 +24,10 @@ Ustalić, jak na czacie pojawiają się filmy i streamy oraz jak najprościej ot
 Lista typów wideo z regułami rozpoznawania i sprawdzone polecenie otwierające.
 
 ## Wyniki
-_Puste._
+Źródła: analiza bundla `app.8c98a135.js` klienta WWW (2026-12-05, `cache/webclient/`, poza repo) oraz podsłuch IRC z 2026-12-05.
+
+- Wideo z linków dostaje podgląd od serwera przez `EMBED` (typy `video`, `gifv`, `iframe`, z polami `title`, `provider`, `image[]`) — klient nie musi sam rozpoznawać YouTube.
+  Szczegóły i lista dostawców — do podsłuchu. Patrz research 04.
 
 ## Wpływ na ADR
 ADR-0004.

@@ -1,6 +1,6 @@
 # 03 — Emotki
 
-**Status:** szkielet
+**Status:** w toku
 
 ## Cel
 Ustalić, skąd brać listę i obrazki emotek, jakie mają formaty i rozmiary oraz jak je rozpoznawać
@@ -61,7 +61,18 @@ Skrypt `scripts/fetch_emotes` powstanie po dostarczeniu adresów. Teraz ustalamy
 - Brak danych logowania w skrypcie. Jeśli endpoint wymaga sesji, wracamy do ADR-0005.
 
 ## Wyniki
-_Puste._
+Źródła: analiza bundla `app.8c98a135.js` klienta WWW (2026-12-05, `cache/webclient/`, poza repo) oraz podsłuch IRC z 2026-12-05.
+
+- **Lista globalna:** `GET https://poorchat.net/api/emoticons` — publiczna, bez logowania, 158 emotek. Pola: `channel_id`, `name`, `file`, `subscribers_only`, `created_at`.
+- **Lista kanałowa:** `GET https://poorchat.net/api/channels/<id>/emoticons` — publiczna; dla `#pancernik` (id 24) 66 emotek, żadna nie jest `subscribers_only`.
+- **Obrazki:** `https://static.poorchat.net/emoticons/<file>/{1x,2x,3x,4x}`. Wszystkie PNG, kwadratowe: 1x = 28 px, 2x = 56 px, 3x = 4x = 112 px (3x i 4x identyczne bajt w bajt).
+  Adres bez skali zwraca HTML aplikacji z kodem 200, więc trzeba sprawdzać typ.
+- **Animacje:** 62 z 224 to **APNG** (chunk `acTL`), od 2 do 170 klatek, mediana 15. Ważą 19,4 MiB z 22 MiB całego zestawu 4x.
+- **Cache serwera:** brak `Cache-Control`; jest `ETag` i `Last-Modified`, `If-None-Match` daje 304. Daty modyfikacji 2016–2024, czyli zestaw zmienia się rzadko.
+- **Rozpoznawanie w tekście:** najdłuższa nazwa wygrywa, **wielkość liter ma znaczenie** (`HAhaa` ≠ `haHAA`), znak przed i po emotce nie może być literą (dowolny alfabet) ani cyfrą; nie w bloku kodu.
+- **Zmiany na żywo:** komenda `EMOTICON #k <akcja> :<json>` (akcje nieustalone).
+- **Emoji:** `:shortcode:` idzie do IRC jako tekst; obrazki `static.poorchat.net/twemoji/svg/<hex>.svg`.
+- **Lokalna kopia:** `scripts/fetch_emotes.py` pobrał 224 emotki (4x) do `assets/emotes/` z `manifest.json`; drugie uruchomienie pomija wszystko dzięki 304.
 
 ## Wpływ na ADR
 ADR-0006 (lokalna kopia vs pobieranie na żądanie).

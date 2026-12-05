@@ -7,15 +7,15 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 
 | # | Notatka | Status | Etap | ADR |
 |---|---|---|---|---|
-| 01 | [Protokół i znaczniki](01-protocol-and-tags.md) | szkielet | M1 | 0002 |
-| 02 | [Odpowiedzi](02-replies.md) | szkielet | M1 | — |
-| 03 | [Emotki](03-emotes.md) | szkielet | M3 | 0006 |
-| 04 | [Obrazki i załączniki](04-images-and-attachments.md) | szkielet | M2 | 0003 |
-| 05 | [Filmy i osadzenia](05-video-and-embeds.md) | szkielet | M4 | 0004 |
-| 06 | [Odznaki, kolory, subskrypcje](06-badges-colors-subscriptions.md) | szkielet | M1 | — |
-| 07 | [Ankiety, przypięte, status, moderacja](07-polls-pins-status-moderation.md) | szkielet | M5 | — |
+| 01 | [Protokół i znaczniki](01-protocol-and-tags.md) | w toku | M1 | 0002 |
+| 02 | [Odpowiedzi](02-replies.md) | w toku | M1 | — |
+| 03 | [Emotki](03-emotes.md) | w toku | M3 | 0006 |
+| 04 | [Obrazki i załączniki](04-images-and-attachments.md) | w toku | M2 | 0003 |
+| 05 | [Filmy i osadzenia](05-video-and-embeds.md) | w toku | M4 | 0004 |
+| 06 | [Odznaki, kolory, subskrypcje](06-badges-colors-subscriptions.md) | w toku | M1 | — |
+| 07 | [Ankiety, przypięte, status, moderacja](07-polls-pins-status-moderation.md) | w toku | M5 | — |
 | 08 | [Grafika w terminalu](08-terminal-graphics.md) | szkielet | M2 | 0002, 0003 |
-| 09 | [Logowanie i sesja](09-auth-and-session.md) | szkielet | M1 | 0005 |
+| 09 | [Logowanie i sesja](09-auth-and-session.md) | w toku | M1 | 0005 |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |

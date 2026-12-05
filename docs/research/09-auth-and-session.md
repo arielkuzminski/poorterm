@@ -1,6 +1,6 @@
 # 09 — Logowanie i sesja
 
-**Status:** szkielet
+**Status:** w toku
 
 ## Cel
 Niezawodne logowanie, ponowne łączenie i bezpieczne przechowywanie danych logowania.
@@ -30,7 +30,16 @@ Niezawodne logowanie, ponowne łączenie i bezpieczne przechowywanie danych logo
 Opisany cykl życia sesji: połączenie → logowanie → praca → rozłączenie → ponowne połączenie, wraz z limitami.
 
 ## Wyniki
-_Puste._
+Źródła: analiza bundla `app.8c98a135.js` klienta WWW (2026-12-05, `cache/webclient/`, poza repo) oraz podsłuch IRC z 2026-12-05.
+
+- **Klient WWW nie używa `LOGIN`.** Hasło idzie tylko do REST: `POST https://poorchat.net/api/auth/login {name,password}` → `{token}`
+  (status 402 = wymagany 6-cyfrowy kod z e-maila, `POST /api/v2/auth/email/verify`). Do IRC idzie `AUTHORIZATION <token>` po `001`.
+  Token jest w `localStorage` pod kluczem `token`. To otwiera opcję 4 w ADR-0005.
+- **`PRIVMSG Poorchat :LOGIN` nadal działa** (podsłuch 2026-12-05): odpowiedź `NOTICE <nick> LOGIN :You have been correctly logged in` po ~50 ms, potem `NICK`.
+- **`NICK` przy rejestracji jest zbędny** — wystarczy `USER`.
+- **PING:** serwer wysłał `PING` ~70 s po połączeniu; limit bezczynności do ustalenia.
+- **Historia:** istnieje `GET /api/channels/<id>/messages?uuid=<msgid>&direction=…` (wymaga zalogowania) — możliwe uzupełnianie wiadomości po ponownym połączeniu, mimo braku CAP `chathistory`. Do sprawdzenia, bo zmienia ograniczenie z `vision.md`.
+- Echo `LOGIN` z hasłem przez `echo-message` — patrz research 01.
 
 ## Wpływ na ADR
 ADR-0005.

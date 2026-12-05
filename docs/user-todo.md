@@ -23,14 +23,15 @@ Rzeczy, których Claude nie zrobi sam albo które wymagają Twojej decyzji. Odha
 
 ## Potrzebne do podsłuchu i testów grafiki
 
-- [ ] **7. Dane logowania poza repo** (po zadaniu 6). Utwórz plik `~/.config/poorterm/env`:
+- [x] **7. Dane logowania poza repo.** Plik `~/.config/poorterm/env` (prawa `600`) utworzony 2026-12-05. Wzór:
   ```bash
   mkdir -p ~/.config/poorterm && touch ~/.config/poorterm/env && chmod 600 ~/.config/poorterm/env
   # w edytorze wpisz:
   export POORTERM_USER=Wotan91
   export POORTERM_PASSWORD='nowe-hasło'
   ```
-  i dopisz do `~/.bashrc`: `[ -f ~/.config/poorterm/env ] && . ~/.config/poorterm/env`.
+  Opcjonalnie dopisz do `~/.bashrc`: `[ -f ~/.config/poorterm/env ] && . ~/.config/poorterm/env`
+  (skrypty Claude i tak wczytują plik same).
   Hasła nie wklejaj do czatu. To rozwiązanie tymczasowe, docelowe wybierze ADR-0005.
 
 - [ ] **8. Pora streamu.** Napisz, kiedy jest najbliższy stream na `#pancernik`. Wtedy
@@ -46,8 +47,9 @@ Rzeczy, których Claude nie zrobi sam albo które wymagają Twojej decyzji. Odha
 
 ## Bezpieczeństwo
 
-- [ ] **6. Zmień hasło na Poorchat.** Obecne padło w czacie z Claude. Potem podmień je w linii
-  `autosendcmd` w `~/.irssi/config`.
+- [ ] **6. Zmień hasło na Poorchat** — *odroczone* (decyzja z 2026-12-05): obecne hasło zostaje
+  na czas testów i zmieniamy je, gdy aplikacja będzie gotowa i przetestowana. Wtedy podmień je też
+  w `~/.config/poorterm/env` i w linii `autosendcmd` w `~/.irssi/config`.
 
 ## Co się stanie potem
 `scripts/fetch_emotes.py` pobiera emotki z `inbox/emotes.txt` do `assets/emotes/`

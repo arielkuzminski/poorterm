@@ -1,6 +1,6 @@
 # 07 — Ankiety, przypięte, status, moderacja
 
-**Status:** szkielet
+**Status:** w toku
 
 ## Cel
 Obsłużyć funkcje kanału widoczne dla zwykłego użytkownika: ankiety z głosowaniem, przypięte
@@ -29,7 +29,21 @@ wiadomości, status kanału, czyszczenie czatu i blokady.
 Opis formatu każdego CAP z przykładem, a dla `poll` także sposób głosowania.
 
 ## Wyniki
-_Puste._
+Źródła: analiza bundla `app.8c98a135.js` klienta WWW (2026-12-05, `cache/webclient/`, poza repo) oraz podsłuch IRC z 2026-12-05.
+
+| Funkcja | Odbiór | Wysyłanie |
+|---|---|---|
+| Ankieta | znacznik `poorchat.net/poll`, `POLLSTATE #k <msgid> :<json>` (`question, options[{id,label,votes,is_selected}], total_votes, closes_at, results_visibility`) | głos: `PRIVMSG #k :.pollvote <option_id> <msgid>` |
+| Ocena wiadomości | `VOTEMESSAGE`, znacznik `poorchat.net/vote` | `PRIVMSG #k :.votemessage <1|0|-1> <msgid>` |
+| Przypięta | `PINMESSAGE #k pin|unpin <msgid> [json]`, znacznik `poorchat.net/pin {user_id,user_name}`; przy wejściu `GET /api/channels/<id>/messages/pinned` | (moderacja) `.pinmessage <msgid>` |
+| Usuwanie | `CLEARMESSAGE #k <msgid>`, `CLEAR #k <nick>` | (moderacja) `.removemessage <msgid>` |
+| Blokady | `BLOCKS :[{name,expires_at}]`, `BLOCK`, `UNBLOCK` — lista trzymana na serwerze | `BLOCK <nick> [sek]`, `UNBLOCK <nick>` |
+| Ustawienia | `SETTINGS :<json>` — m.in. `hide_blocked_lines, blocked_words, show_emoticons, color_user_names` | `SETTINGS :<json>` |
+| i18n | `NOTICE` ze znacznikiem `poorchat.net/i18n` → `{name,values}` (`ban, mute, gift_subscription…`); NOTICE bez znacznika = ogłoszenie | — |
+
+- `status` (pytanie 3) to **tryby nadawcy**, nie stan streamu.
+- `shadowban`: klient WWW nie żąda tego CAP i nie ma go w kodzie.
+- Do potwierdzenia w podsłuchu w czasie streamu: rzeczywiste ramki ankiety i przypięcia.
 
 ## Wpływ na ADR
 Brak.
