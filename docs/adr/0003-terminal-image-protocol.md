@@ -21,7 +21,15 @@ Emotki muszą mieścić się w wysokości wiersza tekstu, a miniatury zajmować 
 - Koszt CPU przy 20 emotkach na ekranie.
 
 ## Decyzja
-_Do rozstrzygnięcia po researchu 08._
+**Propozycja (czeka na akceptację użytkownika):** opcja 1 — **Sixel z automatycznym wykryciem** (`Picker::from_query_stdio`:
+DA1 + rozmiar komórki) **i fallbackiem półblokami**, gdy terminal nie obsługuje Sixela.
+
+Uzasadnienie ([research 08](../research/08-terminal-graphics.md)): WT 1.25 zgłasza Sixel w DA1 i podaje komórkę 10×20 px;
+emotki 18 px w wierszu 20 px są rozpoznawalne, emotki 2-wierszowe (40 px) wyraźnie czytelniejsze;
+przewijanie i nadpisywanie nie zostawiają śladów; 200 emotek na ekranie rysuje się płynnie.
 
 ## Konsekwencje
-_Do uzupełnienia._
+- Renderer rezerwuje komórki emotki w buforze ekranu; tekst nie może w nie wchodzić (inaczej zamazuje obrazek).
+- Wysokość emotki (1 czy 2 wiersze) to decyzja UX do podjęcia w M3; emotki 2-wierszowe wymagają cofania kursora o wiersz.
+- Przezroczystość PNG jest spłaszczana do tła — przy jasnym motywie trzeba ustawić kolor tła przy kodowaniu.
+- Fallback półblokami jest w prototypie, ale nie był testowany w praktyce.

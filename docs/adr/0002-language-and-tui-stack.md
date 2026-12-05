@@ -25,7 +25,14 @@ przerysowywanie obrazków przy przewijaniu.
 - Ilość kodu do napisania do etapu M1.
 
 ## Decyzja
-_Do rozstrzygnięcia po researchu 08._
+**Propozycja (czeka na akceptację użytkownika):** opcja 1 — **Rust + `ratatui` + `ratatui-image`**.
+
+Uzasadnienie z prototypu `prototypes/sixel-scroll` ([research 08](../research/08-terminal-graphics.md)):
+- obrazki Sixel w przewijanej liście wiadomości w WT 1.25 bez artefaktów (zrzuty identyczne piksel w piksel po przewinięciu i powrocie);
+- RAM 6,5 MB z 50 emotkami, 8,5 MB z 224 emotkami i 1000 wiadomości — próg 50 MB z dużym zapasem;
+- emotki w linii tekstu to ok. 40 linii własnego widgetu na gotowej bibliotece; w Go/`senpai` tę warstwę trzeba by napisać od zera.
 
 ## Konsekwencje
-_Do uzupełnienia._
+- Klienta IRC piszemy od zera w Rust (parser znaczników z `scripts/irctags.py` jest wzorem i źródłem przypadków testowych).
+- Zależność od `ratatui-image` (wersja 12) — przy aktualizacjach trzeba sprawdzać zachowanie Sixela w WT (`scripts/wt_snapshot.sh`).
+- Go/`senpai` odpada; wracamy do niego tylko, gdyby `ratatui-image` przestał być rozwijany.

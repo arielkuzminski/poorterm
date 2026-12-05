@@ -14,7 +14,7 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | 05 | [Filmy i osadzenia](05-video-and-embeds.md) | w toku | M4 | 0004 |
 | 06 | [Odznaki, kolory, subskrypcje](06-badges-colors-subscriptions.md) | w toku | M1 | — |
 | 07 | [Ankiety, przypięte, status, moderacja](07-polls-pins-status-moderation.md) | w toku | M5 | — |
-| 08 | [Grafika w terminalu](08-terminal-graphics.md) | w toku | M2 | 0002, 0003 |
+| 08 | [Grafika w terminalu](08-terminal-graphics.md) | zakończony | M2 | 0002, 0003 |
 | 09 | [Logowanie i sesja](09-auth-and-session.md) | w toku | M1 | 0005 |
 
 ## Wspólne narzędzia badawcze

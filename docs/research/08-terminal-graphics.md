@@ -1,6 +1,6 @@
 # 08 — Grafika w terminalu
 
-**Status:** w toku
+**Status:** zakończony
 
 ## Cel
 Sprawdzić w praktyce, jak rysować emotki i miniatury w Windows Terminal z WSL i co to kosztuje.
@@ -50,7 +50,23 @@ Odpowiedzi na pytania 1–6 z zrzutami ekranu i pomiarami, rekomendacja dla ADR-
 - Kilka emotek 2-wierszowych z rzędu układa się „schodkami”: po obrazku na R wierszy kursor jest w jego ostatnim wierszu,
   więc przed następną emotką trzeba cofnąć go o R−1 wierszy (`CSI n A`) albo trzymać tekst w dolnym wierszu.
 - Przezroczystość PNG jest spłaszczana do czarnego tła; na ciemnym motywie prawie niewidoczne.
-- Zostaje: pytanie 6 (`ratatui-image` w praktyce, przewijanie wewnątrz TUI, nie historii okna) i 7 (`tmux`).
+
+### Prototyp `prototypes/sixel-scroll` (Rust, 2026-12-05) — pytanie 6
+- Stos: `ratatui` 0.30.2, `ratatui-image` 12.0.0 (bez `chafa`, koder `icy_sixel` 0.5.1), `crossterm` 0.29, `image` 0.25.
+- `Picker::from_query_stdio()` sam wykrywa w WT Sixel i komórkę 10×20 w 1–2 ms.
+- Emotka w linii: własny widget (`ChatView`, ok. 40 linii) na gotowym `Image` w prostokącie 2×1; obrazek 18×18 px wyśrodkowany
+  w 20×18 (2 px marginesu). Backend sam przesuwa kursor za obrazek — ręczne `CSI n C` niepotrzebne.
+- **Przewijanie listy w TUI bez artefaktów:** zrzuty przed przewinięciem i po powrocie są identyczne piksel w piksel
+  w obszarze wiadomości (sprawdzone niezależnie porównaniem pikseli; różnią się tylko pasek tytułu i stanu).
+  To samo przy szybkim przewijaniu (klatka co 5 ms) i w trybie pełnego przerysowania.
+- **RAM:** szczyt (VmHWM) 6,3–6,6 MB z 50 emotkami i 100 wiadomościami; 8,5 MB z 224 emotkami i 1000 wiadomości. Kryterium < 50 MB spełnione.
+- **Czas klatki:** średnio 2,6–6,7 ms, maks. ~13 ms. Ruch ok. 110 KB na klatkę przewijania (każda emotka wysyłana ponownie) —
+  ewentualna optymalizacja: obszary przewijania terminala (SU/SD).
+- Animowane emotki z pustą pierwszą klatką (np. `WitamCza`) wyglądają jak puste miejsce — klient musi wybierać reprezentatywną klatkę albo animować (M4).
+- Niezbadane: zmiana rozmiaru okna, `tmux` (pytanie 7, na przyszłość), fallback półblokami w praktyce.
+
+## Rekomendacja
+ADR-0002: Rust + `ratatui` + `ratatui-image`. ADR-0003: Sixel z automatycznym wykryciem, fallback półblokami.
 
 ## Wpływ na ADR
 ADR-0002 i ADR-0003.
