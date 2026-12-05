@@ -124,8 +124,9 @@ impl Decoder {
         };
         if let Some(reference) = first.strip_prefix('+') {
             // batche innego typu niż multiline nic nie zmieniają
-            if msg.params.get(1).map(String::as_str) == Some("multiline") {
-                let target = msg.params.get(2).cloned().unwrap_or_default();
+            // batch do celu niebędącego kanałem (echo LOGIN) nie jest składany
+            let target = msg.params.get(2).cloned().unwrap_or_default();
+            if msg.params.get(1).map(String::as_str) == Some("multiline") && is_channel(&target) {
                 let line = build_line(&msg, target, String::new(), false);
                 self.batches.retain(|b| b.reference != reference);
                 if self.batches.len() >= MAX_OPEN_BATCHES {
@@ -149,7 +150,16 @@ impl Decoder {
     }
 
     fn on_privmsg(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
-        let text = msg.params.get(1).cloned().unwrap_or_default();
+        let target = msg.params.first().cloned().unwrap_or_default();
+        let text = redact_secret(msg.params.get(1).cloned().unwrap_or_default());
+        if !is_channel(&target) {
+            // echo własnego `LOGIN`/`AUTHORIZATION` i rozmowy prywatne: bez hasła w zdarzeniu
+            let mut safe = msg;
+            if safe.params.len() > 1 {
+                safe.params[1] = text;
+            }
+            return vec![ServerEvent::Other(safe)];
+        }
         if let Some(reference) = msg.tag("batch")
             && let Some(batch) = self.batches.iter_mut().find(|b| b.reference == reference)
         {
@@ -163,7 +173,6 @@ impl Decoder {
             batch.has_lines = true;
             return Vec::new();
         }
-        let target = msg.params.first().cloned().unwrap_or_default();
         vec![ServerEvent::Message(build_line(&msg, target, text, false))]
     }
 }
@@ -230,6 +239,19 @@ fn i18n_text(raw: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Tekst zaczynający się od `LOGIN ` lub `AUTHORIZATION ` nigdy nie wychodzi w jawnej postaci.
+fn redact_secret(text: String) -> String {
+    for keyword in ["LOGIN", "AUTHORIZATION"] {
+        let starts = text.len() > keyword.len()
+            && text.as_bytes()[..keyword.len()].eq_ignore_ascii_case(keyword.as_bytes())
+            && text.as_bytes()[keyword.len()] == b' ';
+        if starts {
+            return format!("{keyword} ***");
+        }
+    }
+    text
 }
 
 fn is_channel(name: &str) -> bool {

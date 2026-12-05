@@ -342,6 +342,22 @@ fn json_commands_and_garbage() {
 }
 
 #[test]
+fn login_echo_never_leaks_password() {
+    let plain = ":Tester!u@h PRIVMSG Poorchat :LOGIN Tester zmyslone-haslo\n\
+                 :Tester!u@h PRIVMSG Poorchat :AUTHORIZATION zmyslone-haslo\n\
+                 :Tester!u@h PRIVMSG #kanal :login Tester zmyslone-haslo";
+    let batch = ":Tester!u@h BATCH +lg1 multiline Poorchat\n\
+                 @batch=lg1 :Tester!u@h PRIVMSG Poorchat :LOGIN Tester zmyslone-haslo\n\
+                 :srv BATCH -lg1";
+    for fixture in [plain, batch] {
+        let events = decode(fixture);
+        let dump = format!("{events:?}");
+        assert!(!dump.contains("zmyslone-haslo"), "{dump}");
+        assert!(messages(&events).iter().all(|l| l.target.starts_with('#')));
+    }
+}
+
+#[test]
 fn notices_become_messages() {
     let events = decode(include_str!("fixtures/other.irc"));
     let ServerEvent::Message(i18n) = &events[7] else {
