@@ -10,6 +10,11 @@ if [ ! -t 0 ] || [ ! -t 1 ]; then
 fi
 
 ESC=$'\e'
+AUTO=${PROBE_AUTO:-0}   # PROBE_AUTO=1: bez pytań o Enter (zrzuty robi scripts/wt_snapshot.sh)
+ONLY=${PROBE_ONLY:-}    # PROBE_ONLY=1|2|3|4: tylko wybrany test
+
+pause() { [ "$AUTO" = 1 ] && return 0; read -r -p "$1" _ < /dev/tty; }
+want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 OLD_STTY=$(stty -g)
 trap 'stty "$OLD_STTY"' EXIT
 
@@ -62,22 +67,27 @@ CELL_H=$(sed -E 's/.*\[6;([0-9]+);([0-9]+)t.*/\1/' <<<"$cell"); CELL_W=$(sed -E 
 echo "Przyjęta komórka: ${CELL_W}x${CELL_H} px"
 echo
 
+want 1 && {
 echo "=== Test 1: emotki w linii tekstu"
 printf 'A: tekst '; emote 100 20 20; printf ' w środku '; emote 20 80 100; emote 100 80 0; printf ' dwie obok siebie, koniec\n'
 printf 'B: dwa wiersze '; emote 20 80 100 2; printf ' tekst za emotką 2-wierszową\n'
 printf 'C: ta linia nie powinna nachodzić na emotkę z B\n'
 echo "Oczekiwane: kolorowe kwadraty między słowami, nic nie zamazane. Zrób zrzut."
 echo
-read -r -p "Enter = Test 2 (czyszczenie spacjami)..." _ < /dev/tty
+pause "Enter = Test 2 (czyszczenie spacjami)..."
+}
 
+want 2 && {
 echo "=== Test 2: czyszczenie obrazka"
 printf 'zniknie za 1 s: '; emote 100 0 100; printf '\n'
 sleep 1
 printf '%s[1A%s[16C    \n' "$ESC" "$ESC"
 echo "Czy różowy kwadrat zniknął po nadpisaniu spacjami? (TAK/NIE)"
 echo
-read -r -p "Enter = Test 3 (przewijanie, 80 linii)..." _ < /dev/tty
+pause "Enter = Test 3 (przewijanie, 80 linii)..."
+}
 
+want 3 && {
 echo "=== Test 3: przewijanie"
 for i in $(seq 1 80); do
   if (( i % 3 == 0 )); then
@@ -89,8 +99,10 @@ done
 echo "Przewiń w górę i w dół (kółko myszy / Shift+PgUp)."
 echo "Czy kwadraty przesuwają się razem z tekstem? Czy zostają ślady? Zrób zrzut po przewinięciu."
 echo
-read -r -p "Enter = Test 4 (wydajność)..." _ < /dev/tty
+pause "Enter = Test 4 (wydajność)..."
+}
 
+want 4 && {
 echo "=== Test 4: wydajność, 40 linii po 5 emotek"
 start=$(date +%s%N)
 for i in $(seq 1 40); do
@@ -100,4 +112,5 @@ for i in $(seq 1 40); do
 done
 end=$(date +%s%N)
 echo "200 emotek: $(( (end - start) / 1000000 )) ms (czas wysłania; czy rysowanie było płynne?)"
+}
 echo "=== koniec — skopiuj wszystko od linii 'poorterm term_probe v2' do czatu"

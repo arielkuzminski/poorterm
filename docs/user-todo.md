@@ -37,13 +37,12 @@ Rzeczy, których Claude nie zrobi sam albo które wymagają Twojej decyzji. Odha
 - [ ] **8. Pora streamu.** Napisz, kiedy jest najbliższy stream na `#pancernik`. Wtedy
   pojawiają się ankiety i przypięte wiadomości, więc podsłuch ma największą wartość.
 
-- [ ] **9. Sonda terminala.** W Windows Terminal (nie przez Claude) uruchom
+- [x] **9. Sonda terminala.** Zrobione 2026-12-05; kolejne testy grafiki Claude robi sam przez `scripts/wt_snapshot.sh`. W Windows Terminal (nie przez Claude) uruchom
   `~/poorterm/scripts/term_probe.sh`, wklej wynik do czatu, a zrzuty z testów 1 i 2 zapisz
   w `~/poorterm/inbox/screens/`.
 
-- [ ] **10. Instalacje** do prototypu grafiki (ADR-0002/0003):
-  `sudo apt install libsixel-bin` oraz Rust:
-  `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
+- [ ] **10. Instalacje.** Rust zainstalowany przez Claude 2026-12-05. Zostaje opcjonalnie
+  `sudo apt install -y libsixel-bin` (wymaga hasła do Ubuntu; w czacie: `! sudo apt install -y libsixel-bin`).
 
 ## Bezpieczeństwo
 

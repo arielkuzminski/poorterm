@@ -22,7 +22,8 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 |---|---|---|
 | `scripts/irc_capture.py` | podsłuch IRC z wszystkimi CAP, log do `cache/capture-*.log` (poza repo) | `python3 scripts/irc_capture.py --duration 3600` (wymaga `POORTERM_USER`, `POORTERM_PASSWORD`) |
 | `scripts/irctags.py` | parser linii, escapowanie znaczników, dekodowanie `replymessage` | moduł, testy: `python3 -m unittest discover -s scripts` |
-| `scripts/term_probe.sh` | DA1, rozmiar komórki, Sixel w linii i przy przewijaniu | tylko bezpośrednio w Windows Terminal |
+| `scripts/term_probe.sh` | DA1, rozmiar komórki, Sixel w linii i przy przewijaniu | w Windows Terminal; `PROBE_AUTO=1 PROBE_ONLY=<n>` bez pytań |
+| `scripts/wt_snapshot.sh` | nowe okno WT + polecenie + zrzut okna do `cache/screens/<nazwa>.png` | `scripts/wt_snapshot.sh probe 5 env PROBE_AUTO=1 scripts/term_probe.sh` |
 | `scripts/fetch_emotes.py` | pobieranie emotek do `assets/emotes/` + `manifest.json` | `python3 scripts/fetch_emotes.py inbox/emotes.txt` |
 | DevTools Chrome | ramki WebSocket i zasoby klienta WWW `poorchat.net/channels/pancernik` | ręcznie, przez użytkownika |
 

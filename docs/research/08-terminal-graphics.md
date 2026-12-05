@@ -35,7 +35,16 @@ Odpowiedzi na pytania 1–6 z zrzutami ekranu i pomiarami, rekomendacja dla ADR-
   obrazka, w jego ostatnim wierszu. **Tekst wypisany w komórkach obrazka zamazuje go.**
   Renderer musi po każdej emotce przesunąć kursor (`CSI n C`) o jej szerokość w kolumnach i rezerwować te komórki w buforze ekranu.
 - **Pytanie 5:** 200 małych obrazków wysłanych w 24 ms — przepustowość nie jest problemem.
-- Pytania 3 i 6 (przewijanie, artefakty) — test v1 nie dał odpowiedzi, bo obrazki zostały zamazane; powtórka sondą v2.
+
+### Sonda v2 (2026-12-05, okno 156×41)
+- **Emotki w linii tekstu działają** po przesunięciu kursora o szerokość obrazka (`CSI n C`): pojedyncze, dwie obok siebie
+  i emotka 2-wierszowa; następna linia nie nachodzi na obrazek.
+- **Czyszczenie:** nadpisanie komórek obrazka spacjami usuwa go — TUI może czyścić obrazki zwykłym tekstem.
+- **Pytanie 3 (przewijanie):** obrazki przesuwają się razem z tekstem przy przewijaniu historii okna, bez śladów.
+- **Pytanie 5:** 200 emotek 20×20 rysuje się płynnie; 362 ms to narzut `bash` (podproces na emotkę), nie terminala.
+- Emotka 1-wierszowa ma dokładnie wysokość komórki, więc emotki w sąsiednich liniach stykają się w pionie —
+  do rozważenia 1–2 px marginesu (np. obrazek 18 px w komórce 20 px).
+- Zostaje: pytanie 6 (`ratatui-image` w praktyce, przewijanie wewnątrz TUI, nie historii okna) i 7 (`tmux`).
 
 ## Wpływ na ADR
 ADR-0002 i ADR-0003.
