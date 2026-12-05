@@ -58,24 +58,75 @@ impl DiskCache {
     }
 }
 
-/// GET z `If-None-Match`; 304 → treść z dysku, 200 → zapis do cache.
-pub fn get_with_etag(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Vec<u8>, NetError> {
+/// Walidator treści: (Content-Type, ciało).
+type Validator = dyn Fn(Option<&str>, &[u8]) -> Result<(), NetError>;
+
+/// Najwyżej tyle przekierowań obsługujemy ręcznie.
+const MAX_HOPS: usize = 3;
+
+/// Wyznacza bezwzględny adres z nagłówka `Location` względem bieżącego adresu.
+fn resolve_location(current: &str, loc: &str) -> Option<String> {
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return Some(loc.to_string());
+    }
+    let (scheme, rest) = current.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    loc.starts_with('/')
+        .then(|| format!("{scheme}://{authority}{loc}"))
+}
+
+/// Wspólny rdzeń pobierania: `If-None-Match`, ręczne przekierowania (każdy cel musi spełnić
+/// `allow`), 304 → treść z dysku, 2xx → zapis do cache. `validate(content_type, body)` jest
+/// wywoływany przed zapisem oraz dla treści z cache przy 304 (wtedy `content_type` = `None`).
+pub fn get_validated(
+    http: &dyn Http,
+    cache: &DiskCache,
+    url: &str,
+    allow: &dyn Fn(&str) -> bool,
+    validate: &Validator,
+) -> Result<Vec<u8>, NetError> {
     let cached = cache.get(url);
-    let mut hdrs: Vec<(&str, &str)> = Vec::new();
-    if let Some((_, Some(etag))) = &cached {
-        hdrs.push(("If-None-Match", etag.as_str()));
-    }
-    let resp = http.get(url, &hdrs)?;
-    match resp.status {
-        304 => cached
-            .map(|(b, _)| b)
-            .ok_or_else(|| NetError::BadContent("304 bez wpisu w cache".into())),
-        200..=299 => {
-            let _ = cache.put(url, resp.header("etag"), &resp.body);
-            Ok(resp.body)
+    let mut current = url.to_string();
+    for hop in 0..=MAX_HOPS {
+        let mut hdrs: Vec<(&str, &str)> = Vec::new();
+        if hop == 0
+            && let Some((_, Some(etag))) = &cached
+        {
+            hdrs.push(("If-None-Match", etag.as_str()));
         }
-        s => Err(NetError::Status(s)),
+        let resp = http.get(&current, &hdrs)?;
+        match resp.status {
+            304 => {
+                let (body, _) =
+                    cached.ok_or_else(|| NetError::BadContent("304 bez wpisu w cache".into()))?;
+                validate(None, &body)?;
+                return Ok(body);
+            }
+            200..=299 => {
+                validate(resp.header("content-type"), &resp.body)?;
+                let _ = cache.put(url, resp.header("etag"), &resp.body);
+                return Ok(resp.body);
+            }
+            301 | 302 | 303 | 307 | 308 => {
+                let next = resp
+                    .header("location")
+                    .and_then(|l| resolve_location(&current, l))
+                    .ok_or_else(|| NetError::BadContent("przekierowanie bez Location".into()))?;
+                if !allow(&next) {
+                    return Err(NetError::NotAllowed);
+                }
+                current = next;
+            }
+            s => return Err(NetError::Status(s)),
+        }
     }
+    Err(NetError::BadContent("zbyt wiele przekierowań".into()))
+}
+
+/// GET z `If-None-Match`; 304 → treść z dysku, 200 → zapis do cache. Przekierowania tylko
+/// na dozwolone hosty.
+pub fn get_with_etag(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Vec<u8>, NetError> {
+    get_validated(http, cache, url, &super::host_allowed, &|_, _| Ok(()))
 }
 
 #[cfg(test)]
@@ -169,7 +220,7 @@ mod tests {
         assert_eq!(get_with_etag(&http, &cache, url).unwrap(), b"stare");
         assert_eq!(get_with_etag(&http, &cache, url).unwrap(), b"stare");
         let seen = http.seen.lock().unwrap();
-        assert!(seen[0].get("If-None-Match").is_none());
+        assert!(!seen[0].contains_key("If-None-Match"));
         assert_eq!(
             seen[1].get("If-None-Match").map(String::as_str),
             Some("\"v1\"")
