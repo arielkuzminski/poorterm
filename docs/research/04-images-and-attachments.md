@@ -51,5 +51,13 @@ Wiadomo, jak rozpoznać załącznik, skąd wziąć miniaturę i czy wysyłanie j
 - **Typ `message`** = cytat innej wiadomości: `{type, url, message_id, message:{…format historii…}}`.
 - **Spoiler:** nazwa pliku z prefiksem `SPOILER_` albo adres w tekście w kolorze IRC `14,14`. Terminal: zamiast miniatury pokazać „[spoiler]”.
 
+### Test na żywo na `#pancernik3` (2026-12-05)
+- Załącznik przychodzi jako `PRIVMSG` z **pustą treścią** i znacznikiem `poorchat.net/attachment`. Liczba w ścieżce CDN to **id kanału** (`#pancernik3` = 36) — potwierdzone.
+- **Obrazek (pytanie 2 — miniatury):** `url` (`cdn.poorchat.net`) = oryginał (1102×520, 850 kB); `image[0].signed_url`
+  (`attachments.poorchat.net`) = **gotowy pomniejszony podgląd** 704×332 (486 kB, `Cache-Control: public, max-age=31536000`),
+  a `width`/`height` w znaczniku opisują podgląd. poorterm pobiera `signed_url`.
+- **Plik inny niż obrazek** (MIDI): `type: "file"`, tylko `{id, name, size, url}`, bez `image[]`; CDN zwraca `audio/mid`.
+  W terminalu: „📎 nazwa (rozmiar)” z otwarciem w przeglądarce.
+
 ## Wpływ na ADR
 ADR-0003 (rozmiary miniatur w komórkach terminala).

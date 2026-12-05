@@ -48,5 +48,11 @@ Opisany cykl życia sesji: połączenie → logowanie → praca → rozłączeni
     a przy wejściu na kanał ładuje je zanim zacznie słuchać IRC. poorterm może zrobić to samo.
 - Echo `LOGIN` z hasłem przez `echo-message` — patrz research 01.
 
+### Podsłuch (2026-12-05)
+- **PING co 60 s** (59 próbek w godzinę, rozrzut ±0,1 s), odpowiedź `PONG` wystarcza (pytanie 3; limit bezczynności nadal nieznany).
+- **Dwa połączenia naraz na jedno konto działają** (pytanie 6): drugi podsłuch zalogował się w czasie trwania pierwszego, oba odbierały ruch.
+  Równolegle była otwarta sesja w przeglądarce, więc konto miało co najmniej 3 połączenia.
+- Subskrypcja kanału `#pancernik` (`channel_id: 24`) przychodzi też po wejściu na `#pancernik3` (id 36).
+
 ## Wpływ na ADR
 ADR-0005.

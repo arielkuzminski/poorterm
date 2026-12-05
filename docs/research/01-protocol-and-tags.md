@@ -75,6 +75,13 @@ Ustalone z kodu klienta (REA + bezpośredni odczyt, 2026-12-05) i częściowo sp
 `EMBED`, `ATTACHMENT` — research 04; `SUBSCRIPTION` — 06; `BAN`, `SLOW`, `CLEARMESSAGE`, `PINMESSAGE`, `POLLSTATE` — 07;
 `EMOTICON` — 03; historia przez REST — 09. Schemat `SLOW` nieznany (klient go nie czyta).
 
+### Podsłuch godzinny `#pancernik` (2026-12-05, 819 linii)
+- Komendy: `PRIVMSG` 342, `JOIN` 133, `PART` 102, `MODE` 77 (tylko `+v`/`+h` tuż po wejściu), `VOTEMESSAGE` 67, `PING` 59, `EMBED` 14, `CLEARMESSAGE` 7.
+- Znaczniki: `user-id`, `msgid`, `color`, `subscription`, `subscriptiongifter`, `reply`+`replymessage` (101), `vote`, `attachment` (24), `channel-id`.
+- **`poorchat.net/status` nie przyszedł ani razu** mimo `ACK` — rangi trzeba śledzić z `353` i `MODE`.
+- Wejścia i wyjścia nie są ukrywane przez serwer — klient powinien je zwijać.
+- Wiadomość wielowierszowa (test na `#pancernik3`): `BATCH +<id> multiline #k` niesie `msgid` i znaczniki nadawcy, linie z `batch=<id>` (+`multiline-concat`), `BATCH -<id>`.
+
 ### Do potwierdzenia długim podsłuchem
 Pełna tabela „CAP → znaczniki → przykład surowej linii”.
 

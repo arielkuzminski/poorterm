@@ -64,5 +64,24 @@ Opis formatu każdego CAP z przykładem, a dla `poll` także sposób głosowania
   `K` karma, `l`/`P` minimalny poziom dla linków/ankiet, `s` tryb wolny.
 - **`EMOTICON #k <akcja> :<json>`** (research 03): `remove` usuwa emotkę kanału po polu `file`, każda inna akcja dodaje lub nadpisuje.
 
+### Test na żywo na `#pancernik3` (2026-12-05, `cache/capture-20261205-2043.log`)
+Użytkownik utworzył 3 ankiety i głosował w przeglądarce; podsłuch na tym samym koncie.
+
+| Zdarzenie | Co przyszło |
+|---|---|
+| Utworzenie | `PRIVMSG #k :<treść, może być pusta>` ze znacznikiem `poorchat.net/poll={question, options[{id,label,votes,is_selected}], total_votes, closes_at, results_visibility}` |
+| `voters_only` przed głosem | `votes: null` przy każdej opcji |
+| `public` | `votes: 0`, potem liczby |
+| Głos (po ok. 4 s) | `POLLSTATE #k <msgid> :<json>` z `is_selected: true` dla naszego konta i liczbami głosów (także przy `voters_only`) |
+| Zamknięcie | **nic** — obserwowane 30 s po `closes_at`; klient liczy zamknięcie sam |
+| Usunięcie wiadomości z ankietą | samo `CLEARMESSAGE #k <msgid>` od serwera, bez znacznika `poorchat.net/clear` |
+
+- `closes_at` w ramkach to **sekundy uniksowe** (liczba). Formularz WWW pozwala ustawić np. 2 minuty albo kilka tygodni.
+- Komenda głosowania (`.pollvote`) nie wraca na kanał — serwer ją pochłania.
+- `POLLSTATE` jest per konto (`is_selected`). Nie wiemy, co przy `voters_only` dostają inni — wymaga drugiego konta.
+- **Usunięcie własnej wiadomości** wygląda tak samo jak usunięcie przez moderatora (7 ramek na `#pancernik`): bez znacznika.
+  Wariantu „usunięta przez X” (`poorchat.net/clear`) nie widzieliśmy ani razu.
+- Przypięcia nie da się przetestować — konto nie ma uprawnień. Format znamy tylko z kodu.
+
 ## Wpływ na ADR
 Brak.
