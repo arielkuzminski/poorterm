@@ -142,7 +142,13 @@ fn parse_item(v: &Value) -> Option<HistoryItem> {
             text: str_field(p, "message").unwrap_or_default(),
         })
     });
-    let reply_to = str_field(v, "reply").or_else(|| reply.as_ref().map(|r| r.id.clone()));
+    // `reply` to obiekt `{id, user_id}` (albo `null`); napis przyjmujemy dla zgodności
+    let reply_to = match v.get("reply") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(r) => str_field(r, "id"),
+        None => None,
+    }
+    .or_else(|| reply.as_ref().map(|r| r.id.clone()));
     let list = |key: &str| v.get(key).and_then(Value::as_array).map_or(&[][..], |a| a);
     Some(HistoryItem {
         id,
@@ -214,10 +220,12 @@ mod tests {
     use crate::net::HttpResponse;
     use std::sync::Mutex;
 
+    type SeenRequest = (String, Vec<(String, String)>);
+
     /// Atrapa: zwraca jedną odpowiedź i zapamiętuje adres oraz nagłówki żądania.
     struct Fake {
         resp: HttpResponse,
-        seen: Mutex<Vec<(String, Vec<(String, String)>)>>,
+        seen: Mutex<Vec<SeenRequest>>,
     }
 
     impl Fake {
@@ -264,8 +272,15 @@ mod tests {
             http.seen.lock().unwrap()[0].0,
             "https://poorchat.net/api/channels/77/messages"
         );
-        // 3 poprawne rekordy; bez daty, bez id i liczba są pomijane
-        assert_eq!(items.len(), 3);
+        // 4 poprawne rekordy; bez daty, bez id i liczba są pomijane
+        assert_eq!(items.len(), 4);
+        // `reply` ustawione przy `parent: null` — `reply_to` mimo braku `parent`
+        let d = &items[3];
+        assert_eq!(
+            d.reply_to.as_deref(),
+            Some("22222222-2222-2222-2222-222222222222")
+        );
+        assert!(d.reply.is_none());
 
         let a = &items[0];
         assert_eq!(a.nick.as_deref(), Some("nick_a"));
