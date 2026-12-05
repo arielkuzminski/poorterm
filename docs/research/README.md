@@ -17,10 +17,16 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | 08 | [Grafika w terminalu](08-terminal-graphics.md) | szkielet | M2 | 0002, 0003 |
 | 09 | [Logowanie i sesja](09-auth-and-session.md) | szkielet | M1 | 0005 |
 
-## Wspólne narzędzia badawcze (do przygotowania na starcie M0)
-- **Podsłuch IRC:** `openssl s_client -connect irc.poorchat.net:6697` z `CAP REQ` na wszystkie
-  rozszerzenia, zapis surowych linii do `cache/capture-*.log` (poza repo). Tylko odczyt, bez pisania na kanał.
-- **Klient WWW:** DevTools Chrome (zakładki Network, WS, Sources) na `poorchat.net/channels/pancernik`.
-  Pozwala sprawdzić, jakie linie IRC wysyła przeglądarka i skąd bierze zasoby.
-- **Zasady:** żadnych danych logowania w notatkach, a fragmenty ruchu przed wklejeniem trzeba
-  zanonimizować (bez `user_id` innych osób, gdy nie są potrzebne).
+## Wspólne narzędzia badawcze
+| Narzędzie | Do czego | Uruchomienie |
+|---|---|---|
+| `scripts/irc_capture.py` | podsłuch IRC z wszystkimi CAP, log do `cache/capture-*.log` (poza repo) | `python3 scripts/irc_capture.py --duration 3600` (wymaga `POORTERM_USER`, `POORTERM_PASSWORD`) |
+| `scripts/irctags.py` | parser linii, escapowanie znaczników, dekodowanie `replymessage` | moduł, testy: `python3 -m unittest discover -s scripts` |
+| `scripts/term_probe.sh` | DA1, rozmiar komórki, Sixel w linii i przy przewijaniu | tylko bezpośrednio w Windows Terminal |
+| `scripts/fetch_emotes.py` | pobieranie emotek do `assets/emotes/` + `manifest.json` | `python3 scripts/fetch_emotes.py inbox/emotes.txt` |
+| DevTools Chrome | ramki WebSocket i zasoby klienta WWW `poorchat.net/channels/pancernik` | ręcznie, przez użytkownika |
+
+**Zasady:**
+- Podsłuch jest tylko do odczytu, co wymusza kod (`ensure_allowed`). Hasło w logu jest zastępowane `***`.
+- Żadnych danych logowania w notatkach. Fragmenty ruchu przed wklejeniem trzeba zanonimizować
+  (bez `user_id` innych osób, gdy nie są potrzebne).

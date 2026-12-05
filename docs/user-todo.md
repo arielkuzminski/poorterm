@@ -4,15 +4,9 @@ Rzeczy, których Claude nie zrobi sam albo które wymagają Twojej decyzji. Odha
 
 ## Potrzebne do ruszenia z researchem
 
-- [ ] **1. Adresy emotek.** Bez nich nie ruszy M3 ani skrypt pobierający.
-  1. W Chrome otwórz `https://poorchat.net/channels/pancernik`.
-  2. `F12` → zakładka **Network**, zaznacz *Preserve log*, odśwież stronę (`F5`).
-  3. W filtrze wpisz `emote`, potem `emoticon` i `img`. Jeśli widzisz zapytanie zwracające
-     **JSON z listą emotek**, to jest najcenniejsze: skopiuj jego adres (*Copy → Copy URL*).
-  4. Zapisz w `~/poorterm/inbox/emotes.txt`: adres JSON-a albo listę adresów obrazków, jeden na linię.
-  5. Opcjonalnie: prawy klik na liście zapytań → *Save all as HAR* → `~/poorterm/inbox/poorchat.har`.
-     > HAR może zawierać ciasteczka Twojej sesji. Katalog `inbox/` jest w `.gitignore`
-     > i nie trafi do repo, ale nie wysyłaj tego pliku nikomu.
+- [x] **1. Adresy emotek.** Dostarczone 2026-12-05: lista 218 emotek z okna wyboru
+  (sekcje #pancernik i Poorchat, pozostałe to systemowe) w `inbox/emotes.txt`, adresy w jakości `4x`.
+  HAR niepotrzebny, chyba że analiza klienta WWW nie znajdzie endpointu z pełną listą.
 
 - [ ] **2. Przykładowe adresy** do `~/poorterm/inbox/samples.md`: załącznik graficzny, film
   wrzucony na czat, ankieta, przypięta wiadomość. Wystarczy po jednym, z godziną, kiedy się pojawił.
@@ -23,8 +17,32 @@ Rzeczy, których Claude nie zrobi sam albo które wymagają Twojej decyzji. Odha
 - [ ] **4. Priorytety.** Dopisz tutaj, co jest dla Ciebie najważniejsze i czy animowane emotki
   są konieczne, czy wystarczy pierwsza klatka.
 
-- [ ] **5. Zgoda na research na Twoim koncie.** Claude będzie łączył się jako Wotan91 i tylko
-  słuchał kanału, bez pisania. Potwierdź albo podaj inne konto do testów.
+- [x] **5. Zgoda na research na Twoim koncie.** Potwierdzona 2026-12-05: podsłuch jako Wotan91,
+  tylko odczyt. Gwarancja w kodzie: `scripts/irc_capture.py` odrzuca każdą linię wychodzącą poza
+  `CAP`, `USER`, `PONG`, `JOIN`, `QUIT` i `LOGIN`.
+
+## Potrzebne do podsłuchu i testów grafiki
+
+- [ ] **7. Dane logowania poza repo** (po zadaniu 6). Utwórz plik `~/.config/poorterm/env`:
+  ```bash
+  mkdir -p ~/.config/poorterm && touch ~/.config/poorterm/env && chmod 600 ~/.config/poorterm/env
+  # w edytorze wpisz:
+  export POORTERM_USER=Wotan91
+  export POORTERM_PASSWORD='nowe-hasło'
+  ```
+  i dopisz do `~/.bashrc`: `[ -f ~/.config/poorterm/env ] && . ~/.config/poorterm/env`.
+  Hasła nie wklejaj do czatu. To rozwiązanie tymczasowe, docelowe wybierze ADR-0005.
+
+- [ ] **8. Pora streamu.** Napisz, kiedy jest najbliższy stream na `#pancernik`. Wtedy
+  pojawiają się ankiety i przypięte wiadomości, więc podsłuch ma największą wartość.
+
+- [ ] **9. Sonda terminala.** W Windows Terminal (nie przez Claude) uruchom
+  `~/poorterm/scripts/term_probe.sh`, wklej wynik do czatu, a zrzuty z testów 1 i 2 zapisz
+  w `~/poorterm/inbox/screens/`.
+
+- [ ] **10. Instalacje** do prototypu grafiki (ADR-0002/0003):
+  `sudo apt install libsixel-bin` oraz Rust:
+  `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
 
 ## Bezpieczeństwo
 
@@ -32,6 +50,6 @@ Rzeczy, których Claude nie zrobi sam albo które wymagają Twojej decyzji. Odha
   `autosendcmd` w `~/.irssi/config`.
 
 ## Co się stanie potem
-Po zadaniu nr 1 Claude napisze `scripts/fetch_emotes`, który pobierze wszystkie emotki do
-`assets/emotes/` i zbuduje `assets/emotes/manifest.json`. Specyfikacja:
+`scripts/fetch_emotes.py` pobiera emotki z `inbox/emotes.txt` do `assets/emotes/`
+i buduje `assets/emotes/manifest.json`. Specyfikacja:
 [research 03](research/03-emotes.md#specyfikacja-skryptu-pobierającego).
