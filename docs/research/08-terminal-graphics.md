@@ -65,6 +65,54 @@ Odpowiedzi na pytania 1–6 z zrzutami ekranu i pomiarami, rekomendacja dla ADR-
 - Animowane emotki z pustą pierwszą klatką (np. `WitamCza`) wyglądają jak puste miejsce — klient musi wybierać reprezentatywną klatkę albo animować (M4).
 - Niezbadane: zmiana rozmiaru okna, `tmux` (pytanie 7, na przyszłość), fallback półblokami w praktyce.
 
+### Spike v1 (2026-12-05)
+Prototyp `prototypes/thumb-spike` (do wyrzucenia): 60 wiadomości, co piąta z miniaturą 26×6 komórek
+(karta 260×120 px z dwóch emotek `pancernik`, kolorowy pasek po lewej — jeden kolor na wiersz komórek — i białe linie
+na górnej i dolnej krawędzi; obok etykiety wierszy w tych samych kolorach). Zrzuty w `cache/screens/spike-*.png`,
+pomiary w `cache/thumb-spike-metrics.txt`. Okno testowe miało 120×30 komórek; WT zgłasza komórkę 10×20 px,
+na ekranie (skalowanie DPI) 12×23 px. Położenie pasków mierzone skryptem na pikselach zrzutu.
+
+- **(a) `SlicedImage` z ujemnym `SignedPosition`:** rysuje przyciętą miniaturę **bez pasków, śmieci i przewijania ekranu**,
+  także przy dolnej krawędzi (nic nie wchodzi na pasek stanu). Nie jest jednak co do piksela: biblioteka tnie obraz
+  pasami Sixel po 6 px, a pominięcie K wierszy to `ceil(20·K/6)` pasów. Przy K = 3 (60 px, wspólna wielokrotność 20 i 6)
+  obraz leży dokładnie na siatce (`spike-clip-top-3`); przy K = 1 i 4 treść jest **o 4 px za wysoko**, przy K = 2 i 5 — o 2 px
+  (`spike-clip-top-1`, `spike-clip-top-5`), a pod obrazkiem zostaje tyle samo pustego pasa. Przycięcie od dołu
+  (`spike-clip-bottom-2`) zachowuje górę na siatce i gubi 2–4 px ostatniego widocznego wiersza.
+  Wysokość karty nie ma tu znaczenia (120 px = 20 pasów, już wielokrotność 6); przesunięcie zależy od liczby ukrytych wierszy.
+  Wariant dokładny — własne przycięcie obrazka do widocznych wierszy i osobne kodowanie z pamięcią podręczną
+  `(miniatura, skip, drop)` — leży na siatce co do piksela (`spike-crop-top-1`) i kosztuje ok. 1,5 ms na wariant
+  (53 warianty w 82 ms), ruch na klatkę bez zmian.
+  **Wniosek:** `SlicedImage` nadaje się do v1; skok 2–4 px widać tylko, gdy miniatura wychodzi górą poza listę. Ramka zamiast
+  przyciętej miniatury niepotrzebna. Gdyby skok przeszkadzał — przejść na przycinanie z pamięcią podręczną (≤ 11 wariantów na miniaturę).
+- **(b) `Send`:** asercje w czasie kompilacji przechodzą: `Picker` jest `Send + Sync + Clone`, `SlicedProtocol` jest `Send`,
+  `Protocol` jest `Send + Sync`. Spike koduje wszystkie miniatury w wątku `encoder` (klon `Picker` do wątku, wynik kanałem `mpsc`):
+  12 miniatur w 83–105 ms (z dekodowaniem PNG i składaniem karty). Zakodowana miniatura 260×120: 19–62 kB, średnio ok. 43 kB.
+- **(c) `Resize`:** wystarcza `terminal.clear()` + nowy układ + korekta przewinięcia. Symulacja (`--shrink-after-ms`, rysowanie w połowie
+  szerokości i wysokości, ta sama funkcja co przy zdarzeniu `Resize`) jest czysta **z `clear()` i bez niego**
+  (`spike-shrink`, `spike-shrink-noclear`): komórki, które w poprzedniej klatce były `Skip` pod obrazkiem, różnią się od nowych
+  (`diff_option` wchodzi do porównania komórek), więc ratatui nadpisuje je spacjami i stare obrazki znikają.
+  **Prawdziwa zmiana rozmiaru okna WT jest możliwa z zewnątrz** (`SetWindowPos`, `prototypes/thumb-spike/wt_resize.ps1`):
+  120×30 → 58×16, przyszło `Event::Resize`, po tej samej ścieżce ekran czysty (`spike-real-resize`); klatka 63–69 kB.
+  Uwagi dla klienta: ratatui i tak czyści ekran w `autoresize` przy zmianie rozmiaru; przewinięcie trzeba kotwiczyć do wiadomości,
+  a nie do liczby wierszy od dołu; przy szerokości mniejszej niż miniatura `SlicedImage` z Sixel nie rysuje nic — potrzebny zastępczy napis.
+- **(d) Pełnoekranowy podgląd:** karta w 4× (1040×480) dopasowana `Resize::Fit` do obszaru w ramce: kodowanie 32–37 ms
+  (robić w wątku roboczym albo pokazać „ładowanie”), klatka otwarcia 300 kB, zamknięcia 153 kB (`spike-preview-open`).
+  Po zamknięciu obszar czatu jest identyczny z zrzutem bez podglądu (`spike-preview-closed` vs `spike-clip-top-1`) poza 6 pikselami
+  na prawej krawędzi miniatur (wygładzanie przy skalowaniu) — **bez resztek**, bez dodatkowego czyszczenia (ten sam mechanizm `Skip` co w (c)).
+- **(e) Znaki odznak** (`spike-badges`; kolumna ratatui i kolumna surowego `Print`):
+  - Szerokość 1 i czysty glif w kolorze tekstu: `◆` U+25C6, `♦` U+2666, `●` U+25CF, `■` U+25A0, `▲` U+25B2, `♠` U+2660,
+    `♣` U+2663, `♥` U+2665, `✓` U+2713, `†` U+2020, `§` U+00A7.
+  - Szerokość 1, ale glif wystaje na sąsiednią komórkę: `★` U+2605, `✚` U+271A (lekko), `✦` U+2726, `☆` U+2606 (dotykają następnego znaku).
+  - `⚔` U+2694 bez VS16: WT przesuwa kursor o 1, ale rysuje **kolorowe emoji na ok. 2 komórki**, bez koloru tekstu — odpada.
+  - **Każdy znak z VS16 (U+FE0F) WT rysuje na 2 kolumny.** Dla `◆️ ★️ ✚️ ●️` `unicode-width` liczy 1, więc tekst za nimi
+    **przesuwa się o kolumnę** — klient musi usuwać U+FE0F z odznak (i nie dodawać go). `⚔️ ♦️` mają zgodną szerokość 2, ale zajmują 2 kolumny.
+  - Proponowane stałe (Task 14, `ui::badges`): ranga `†` (zielony; `q`/`o`/`h` różnią się kolorem), subskrypcja `◆` w kolorze progu,
+    darczyńca `♥`, niebieska gwiazda z interfejsu WWW → `●` niebieski, ranking darczyńców → cyfra na kolorowym tle.
+- **Ruch bajtów przy przewijaniu:** każda klatka wysyła ponownie wszystkie widoczne miniatury (~36 kB na miniaturę, częściowo widoczne mniej).
+  Przy miniaturze w każdej wiadomości w oknie 120×30 widać najwyżej 5 miniatur: średnio 174 kB, maks. 212 kB na klatkę,
+  czas klatki średnio 4,4–5,2 ms, maks. 16–18 ms (tak samo w trybie przycinania). Dla 6 miniatur (wyższe okno) szacunkowo ok. 215–250 kB na klatkę.
+  Przy 3 miniaturach (co piąta wiadomość): 136 kB na klatkę. WT rysuje to płynnie; RAM (VmHWM) 12–14 MB.
+
 ## Rekomendacja
 ADR-0002: Rust + `ratatui` + `ratatui-image`. ADR-0003: Sixel z automatycznym wykryciem, fallback półblokami.
 
