@@ -1,0 +1,1 @@
+//! Pełnoekranowy podgląd obrazka.

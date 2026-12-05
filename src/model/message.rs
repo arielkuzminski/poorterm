@@ -1,0 +1,1 @@
+//! Wiadomość i jej stan.

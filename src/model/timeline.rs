@@ -1,0 +1,1 @@
+//! Oś czasu wiadomości kanału.
