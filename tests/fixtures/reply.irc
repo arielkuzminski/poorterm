@@ -1,0 +1,2 @@
+@msgid=33333333-f0db-11f1-8de3-e3bdb1d95089;reply=44444444-f0db-11f1-8de3-e3bdb1d95089;replymessage={"id":\s"44444444-f0db-11f1-8de3-e3bdb1d95089",\s"user_id":\s1002,\s"user_name":\s"nick1",\s"message":\s"b3J5Z2luYWw=",\s"attachments":\s[],\s"embeds":\s[],\s"poll":\snull} :nick2!nick2@nick2.poorchat.net PRIVMSG #kanal :odpowiedź
+@msgid=55555555-f0db-11f1-8de3-e3bdb1d95089;reply=66666666-f0db-11f1-8de3-e3bdb1d95089;replymessage={uszkodzony :nick2!nick2@nick2.poorchat.net PRIVMSG #kanal :bez cytatu

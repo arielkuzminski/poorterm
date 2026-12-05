@@ -1,0 +1,3 @@
+@msgid=bbbbbbbb-f0db-11f1-8de3-e3bdb1d95089 :srv.poorchat.net EMBED #kanal :{"type": "link", "url": "https://example.com/strona", "title": "Tytuł", "provider": "Przykład", "color": "#112233", "image": [{"url": "https://cdn.poorchat.net/embeds/1/a.png", "width": 320, "height": 200}]}
+@msgid=cccccccc-f0db-11f1-8de3-e3bdb1d95089 :srv.poorchat.net EMBED #kanal :to nie jest json
+:srv.poorchat.net EMBED #kanal :{"type": "link", "url": "https://example.com/bez-msgid"}

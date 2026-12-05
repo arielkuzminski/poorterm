@@ -1,0 +1,9 @@
+:srv.poorchat.net 001 Guest :Welcome to the Poorchat
+@poorchat.net/user-id=1010;poorchat.net/user-created-at=1700000000 :Guest!Guest@Guest.poorchat.net NICK nick9
+:srv.poorchat.net NOTICE Guest LOGIN :You have been correctly logged in
+@poorchat.net/channel-id=24 :nick9!nick9@nick9.poorchat.net JOIN #kanal
+:srv.poorchat.net 353 nick9 = #kanal :+nick1 %nick2 @+nick3 nick4
+:srv.poorchat.net MODE #kanal +v nick4
+:srv.poorchat.net MODE #kanal +s 30
+:nick4!nick4@nick4.poorchat.net PART #kanal :Connection reset
+PING :abc123

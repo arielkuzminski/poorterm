@@ -1,0 +1,4 @@
+@msgid=88888888-f0db-11f1-8de3-e3bdb1d95089 :nick4!nick4@nick4.poorchat.net BATCH +sp1 multiline #kanal
+@batch=sp1 :nick4!nick4@nick4.poorchat.net PRIVMSG #kanal :bardzo długa linia, część pierwsza,
+@multiline-concat;batch=sp1 :nick4!nick4@nick4.poorchat.net PRIVMSG #kanal : część druga
+:srv.poorchat.net BATCH -sp1
