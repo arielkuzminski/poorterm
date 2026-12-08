@@ -1,0 +1,295 @@
+//! HTTP: trait `Http` (atrapa w testach), klient `ureq`, pobieranie obrazków z cache i ETag.
+
+pub mod cache;
+pub mod pool;
+
+use std::{io::Read, time::Duration};
+
+use cache::DiskCache;
+
+/// Limit rozmiaru treści odpowiedzi (10 MiB).
+pub const MAX_BODY: usize = 10 * 1024 * 1024;
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// Nagłówek bez rozróżniania wielkości liter.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Debug)]
+pub enum NetError {
+    Transport(String),
+    TooLarge,
+    NotAllowed,
+    BadContent(String),
+    Status(u16),
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetError::Transport(e) => write!(f, "sieć: {e}"),
+            NetError::TooLarge => write!(f, "odpowiedź za duża"),
+            NetError::NotAllowed => write!(f, "adres poza dozwolonymi hostami"),
+            NetError::BadContent(c) => write!(f, "nieoczekiwana treść: {c}"),
+            NetError::Status(s) => write!(f, "kod HTTP {s}"),
+        }
+    }
+}
+
+/// Abstrakcja HTTP. Statusy 4xx/5xx zwracane są jako `HttpResponse`, nie jako błąd.
+pub trait Http: Send + Sync {
+    fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, NetError>;
+    fn post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        headers: &[(&str, &str)],
+    ) -> Result<HttpResponse, NetError>;
+}
+
+/// Prawdziwy klient HTTP (ureq, rustls). Timeout 20 s, User-Agent `poorterm/<wersja>`.
+pub struct UreqHttp {
+    agent: ureq::Agent,
+}
+
+impl Default for UreqHttp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UreqHttp {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .http_status_as_error(false)
+            .user_agent(concat!("poorterm/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Self { agent: config.into() }
+    }
+
+    fn finish(response: ureq::http::Response<ureq::Body>) -> Result<HttpResponse, NetError> {
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+            .collect();
+        let mut body = response.into_body();
+        let body = read_limited(&mut body.as_reader(), MAX_BODY)?;
+        Ok(HttpResponse { status, headers, body })
+    }
+}
+
+impl Http for UreqHttp {
+    fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let response = req.call().map_err(|e| NetError::Transport(e.to_string()))?;
+        Self::finish(response)
+    }
+
+    fn post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        headers: &[(&str, &str)],
+    ) -> Result<HttpResponse, NetError> {
+        let mut req = self.agent.post(url).header("Content-Type", "application/json");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let response = req
+            .send(body.to_string())
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        Self::finish(response)
+    }
+}
+
+/// Czyta najwyżej `limit` bajtów; więcej → `TooLarge` (pamięć ograniczona).
+pub fn read_limited(r: &mut impl Read, limit: usize) -> Result<Vec<u8>, NetError> {
+    let mut out = Vec::new();
+    let mut limited = r.take(limit as u64 + 1);
+    limited
+        .read_to_end(&mut out)
+        .map_err(|e| NetError::Transport(e.to_string()))?;
+    if out.len() > limit {
+        return Err(NetError::TooLarge);
+    }
+    Ok(out)
+}
+
+/// Czy adres to `https://` na `poorchat.net` albo jego poddomenie.
+pub fn host_allowed(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    host == "poorchat.net" || host.ends_with(".poorchat.net")
+}
+
+/// Wynik zadania z puli HTTP/dekodowania, wysyłany do pętli UI.
+#[derive(Debug)]
+pub struct HttpDone {
+    pub key: String,
+    pub result: Result<Vec<u8>, NetError>,
+}
+
+/// Pobiera zasób z cache i ETag; `check` waliduje świeżą odpowiedź przed zapisem.
+fn fetch_cached(
+    http: &dyn Http,
+    cache: &DiskCache,
+    url: &str,
+    check: impl Fn(&HttpResponse) -> Result<(), NetError>,
+) -> Result<Vec<u8>, NetError> {
+    let cached = cache.get(url);
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if let Some((_, Some(etag))) = &cached {
+        headers.push(("If-None-Match", etag.as_str()));
+    }
+    let resp = http.get(url, &headers)?;
+    match resp.status {
+        304 => cached.map(|(body, _)| body).ok_or(NetError::Status(304)),
+        200..=299 => {
+            check(&resp)?;
+            let _ = cache.put(url, resp.header("etag"), &resp.body);
+            Ok(resp.body)
+        }
+        s => Err(NetError::Status(s)),
+    }
+}
+
+/// Zasób JSON/tekst z ETag (np. listy emotek).
+pub fn get_with_etag(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Vec<u8>, NetError> {
+    fetch_cached(http, cache, url, |_| Ok(()))
+}
+
+/// Obrazek: tylko dozwolony host i `Content-Type: image/*`.
+pub fn fetch_image(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Vec<u8>, NetError> {
+    if !host_allowed(url) {
+        return Err(NetError::NotAllowed);
+    }
+    fetch_cached(http, cache, url, |resp| {
+        let ct = resp.header("content-type").unwrap_or("");
+        if ct.to_ascii_lowercase().starts_with("image/") {
+            Ok(())
+        } else {
+            Err(NetError::BadContent(ct.to_string()))
+        }
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Atrapa HTTP: zwraca zaprogramowaną odpowiedź i zapamiętuje nagłówki żądania.
+    pub struct FakeHttp {
+        pub status: u16,
+        pub content_type: String,
+        pub body: Vec<u8>,
+        pub seen_headers: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FakeHttp {
+        pub fn new(status: u16, content_type: &str, body: &[u8]) -> Self {
+            Self {
+                status,
+                content_type: content_type.to_string(),
+                body: body.to_vec(),
+                seen_headers: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Http for FakeHttp {
+        fn get(&self, _url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+            let mut seen = self.seen_headers.lock().unwrap();
+            seen.extend(headers.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            Ok(HttpResponse {
+                status: self.status,
+                headers: vec![
+                    ("Content-Type".into(), self.content_type.clone()),
+                    ("ETag".into(), "\"v1\"".into()),
+                ],
+                body: self.body.clone(),
+            })
+        }
+
+        fn post_json(
+            &self,
+            _url: &str,
+            _body: &serde_json::Value,
+            _headers: &[(&str, &str)],
+        ) -> Result<HttpResponse, NetError> {
+            Ok(HttpResponse { status: self.status, headers: vec![], body: self.body.clone() })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_support::FakeHttp;
+
+    #[test]
+    fn host_allowed_cases() {
+        assert!(host_allowed("https://cdn.poorchat.net/x"));
+        assert!(host_allowed("https://poorchat.net/api"));
+        assert!(host_allowed("https://static.poorchat.net:443/emoticons/a/1x"));
+        assert!(!host_allowed("http://cdn.poorchat.net"));
+        assert!(!host_allowed("https://evilpoorchat.net"));
+        assert!(!host_allowed("https://poorchat.net.evil.com/x"));
+        assert!(!host_allowed("https://i.ytimg.com"));
+        assert!(!host_allowed("https://user@poorchat.net/x"));
+    }
+
+    #[test]
+    fn rejects_non_image_content_type() {
+        let dir = std::env::temp_dir().join(format!("poorterm-test-ct-{}", std::process::id()));
+        let cache = DiskCache::new(dir.clone());
+        let http = FakeHttp::new(200, "text/html", b"<html>");
+        let r = fetch_image(&http, &cache, "https://cdn.poorchat.net/a.png");
+        assert!(matches!(r, Err(NetError::BadContent(_))), "{r:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_oversized_body() {
+        let big = vec![0u8; MAX_BODY + 10];
+        assert!(matches!(read_limited(&mut big.as_slice(), MAX_BODY), Err(NetError::TooLarge)));
+        assert_eq!(read_limited(&mut &b"abc"[..], MAX_BODY).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn etag_304_uses_cache() {
+        let dir = std::env::temp_dir().join(format!("poorterm-test-etag-{}", std::process::id()));
+        let cache = DiskCache::new(dir.clone());
+        let url = "https://poorchat.net/api/emoticons";
+        cache.put(url, Some("\"v1\""), b"[cached]").unwrap();
+        let http = FakeHttp::new(304, "application/json", b"");
+        let body = get_with_etag(&http, &cache, url).unwrap();
+        assert_eq!(body, b"[cached]");
+        let seen = http.seen_headers.lock().unwrap();
+        assert!(seen.iter().any(|(k, v)| k == "If-None-Match" && v == "\"v1\""));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

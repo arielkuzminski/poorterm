@@ -1,0 +1,279 @@
+//! Widok listy wiadomości: przewijanie z kotwicą, rysowanie wierszy i brakujących obrazków.
+
+use std::{collections::HashSet, ops::Range};
+
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Style},
+    widgets::Widget,
+};
+use ratatui_image::Image;
+
+use super::layout::{RowSpan, VisualRow};
+use crate::{api::emote_url, media::ImageStore};
+
+/// Przewijanie: na dole (najnowsze) albo od wiersza wiadomości `msg_id` + przesunięcie.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scroll {
+    Bottom,
+    Anchored { msg_id: String, row_offset: u16 },
+}
+
+/// Zakres widocznych wierszy.
+pub fn visible_range(scroll: &Scroll, rows: &[VisualRow], height: u16) -> Range<usize> {
+    let h = usize::from(height);
+    let max_top = rows.len().saturating_sub(h);
+    let top = match scroll {
+        Scroll::Bottom => max_top,
+        Scroll::Anchored { msg_id, row_offset } => match rows.iter().position(|r| r.msg_id.as_deref() == Some(msg_id)) {
+            Some(first) => (first + usize::from(*row_offset)).min(max_top),
+            None => max_top,
+        },
+    };
+    top..(top + h).min(rows.len())
+}
+
+/// Przewija o `delta` wierszy. Dojście do dołu wraca do `Bottom`.
+pub fn scroll_by(scroll: &Scroll, rows: &[VisualRow], delta: i32, height: u16) -> Scroll {
+    let max_top = rows.len().saturating_sub(usize::from(height));
+    let current = visible_range(scroll, rows, height).start as i64;
+    let target = (current + i64::from(delta)).clamp(0, max_top as i64) as usize;
+    if target >= max_top {
+        return Scroll::Bottom;
+    }
+    let row = &rows[target];
+    let first = rows.iter().position(|r| r.msg_index == row.msg_index).unwrap_or(target);
+    Scroll::Anchored {
+        msg_id: row.msg_id.clone().unwrap_or_default(),
+        row_offset: (target - first) as u16,
+    }
+}
+
+/// Klucze obrazków widocznych w `range`, których jeszcze nie ma (emotki i miniatury).
+pub fn missing_images(rows: &[VisualRow], range: Range<usize>, images: &ImageStore) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for row in &rows[range] {
+        for span in &row.spans {
+            match span {
+                RowSpan::Emote { file, .. } if !images.has_emote(file) => {
+                    let key = format!("emote:{file}");
+                    if seen.insert(key.clone()) {
+                        out.push((key, emote_url(file)));
+                    }
+                }
+                RowSpan::Block { key, url, row_in_block: 0, .. }
+                    if !images.has_thumb(key) && !images.is_failed(key) && !seen.contains(key) =>
+                {
+                    seen.insert(key.clone());
+                    out.push((key.clone(), url.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+pub struct ChatView<'a> {
+    pub rows: &'a [VisualRow],
+    pub scroll: &'a Scroll,
+    pub images: &'a mut ImageStore,
+    pub selected: Option<&'a str>,
+}
+
+const MIN_WIDTH: u16 = 20;
+const MIN_HEIGHT: u16 = 5;
+
+impl ChatView<'_> {
+    pub fn render(mut self, area: Rect, buf: &mut Buffer) {
+        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+            buf.set_stringn(
+                area.x,
+                area.y,
+                "okno za małe",
+                usize::from(area.width),
+                Style::default().fg(Color::Yellow),
+            );
+            return;
+        }
+        let rows = self.rows;
+        let range = visible_range(self.scroll, rows, area.height);
+        for (dy, idx) in range.clone().enumerate() {
+            let y = area.y + dy as u16;
+            let row = &rows[idx];
+            let selected = self.selected.is_some() && row.msg_id.as_deref() == self.selected;
+            if selected {
+                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(Color::DarkGray));
+            }
+            for span in &row.spans {
+                self.draw_span(span, area, y, idx, &range, selected, buf);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_span(
+        &mut self,
+        span: &RowSpan,
+        area: Rect,
+        y: u16,
+        idx: usize,
+        range: &Range<usize>,
+        selected: bool,
+        buf: &mut Buffer,
+    ) {
+        let bg = |s: Style| if selected { s.bg(Color::DarkGray) } else { s };
+        match span {
+            RowSpan::Text { x, text, style } => {
+                if *x < area.width {
+                    buf.set_stringn(area.x + x, y, text, usize::from(area.width - x), bg(*style));
+                }
+            }
+            RowSpan::Emote { x, file, .. } => {
+                if x + 2 > area.width {
+                    return;
+                }
+                let rect = Rect::new(area.x + x, y, 2, 1);
+                match self.images.emote(file) {
+                    Some(protocol) => Image::new(protocol).render(rect, buf),
+                    None => {
+                        buf.set_stringn(rect.x, y, "··", 2, bg(Style::default().fg(Color::DarkGray)));
+                    }
+                }
+            }
+            RowSpan::Block { x, key, cols, rows, row_in_block, .. } => {
+                if x + cols > area.width {
+                    return;
+                }
+                let first = idx - usize::from(*row_in_block);
+                let fully_visible = first >= range.start && first + usize::from(*rows) <= range.end;
+                if fully_visible {
+                    // Obrazek rysujemy raz, na pierwszym wierszu bloku.
+                    if *row_in_block != 0 {
+                        return;
+                    }
+                    let rect = Rect::new(area.x + x, y, *cols, *rows);
+                    match self.images.thumb(key) {
+                        Some(protocol) => Image::new(protocol).render(rect, buf),
+                        None => {
+                            let label = if self.images.is_failed(key) { "[obraz niedostępny]" } else { "[obraz]" };
+                            draw_placeholder(buf, rect, label);
+                        }
+                    }
+                } else {
+                    // Blok przycięty przez krawędź: zamiast obrazka ramka (ryzyko z planu).
+                    let rect = Rect::new(area.x + x, y, *cols, 1);
+                    draw_placeholder(buf, rect, "");
+                }
+            }
+        }
+    }
+}
+
+fn draw_placeholder(buf: &mut Buffer, rect: Rect, label: &str) {
+    let gray = Style::default().fg(Color::DarkGray);
+    let width = usize::from(rect.width);
+    for dy in 0..rect.height {
+        let fill = "░".repeat(width);
+        buf.set_stringn(rect.x, rect.y + dy, &fill, width, gray);
+    }
+    if !label.is_empty() {
+        let text: String = label.chars().take(width).collect();
+        buf.set_stringn(rect.x, rect.y, &text, width, gray);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::layout::VisualRow;
+    use ratatui::{Terminal, backend::TestBackend, style::Style};
+
+    fn row(id: &str, index: usize) -> VisualRow {
+        VisualRow {
+            msg_id: Some(id.into()),
+            msg_index: index,
+            spans: vec![RowSpan::Text { x: 0, text: format!("wiersz {id}"), style: Style::default() }],
+        }
+    }
+
+    fn rows(n: usize) -> Vec<VisualRow> {
+        (0..n).map(|i| row(&format!("m{i}"), i)).collect()
+    }
+
+    #[test]
+    fn bottom_shows_newest() {
+        let r = rows(50);
+        assert_eq!(visible_range(&Scroll::Bottom, &r, 10), 40..50);
+    }
+
+    #[test]
+    fn anchored_view_stable_when_new_rows_arrive() {
+        let mut r = rows(50);
+        let scroll = scroll_by(&Scroll::Bottom, &r, -15, 10);
+        let before: Vec<String> = visible_range(&scroll, &r, 10)
+            .map(|i| r[i].msg_id.clone().unwrap())
+            .collect();
+        r.push(row("nowa", 50));
+        let after: Vec<String> = visible_range(&scroll, &r, 10)
+            .map(|i| r[i].msg_id.clone().unwrap())
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn scroll_up_then_back_to_bottom() {
+        let r = rows(50);
+        let up = scroll_by(&Scroll::Bottom, &r, -5, 10);
+        assert!(matches!(up, Scroll::Anchored { .. }));
+        let back = scroll_by(&up, &r, 100, 10);
+        assert_eq!(back, Scroll::Bottom);
+    }
+
+    #[test]
+    fn missing_images_only_visible() {
+        let mut r = rows(30);
+        r[25].spans.push(RowSpan::Emote { x: 10, file: "Kappa.png".into(), name: "Kappa".into() });
+        r[2].spans.push(RowSpan::Emote { x: 10, file: "Daleko.png".into(), name: "Daleko".into() });
+        let store = ImageStore::new(1024);
+        let missing = missing_images(&r, 20..30, &store);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "emote:Kappa.png");
+    }
+
+    #[test]
+    fn tiny_area_shows_notice() {
+        let r = rows(5);
+        let mut store = ImageStore::new(1024);
+        let mut terminal = Terminal::new(TestBackend::new(10, 3)).unwrap();
+        terminal
+            .draw(|f| {
+                let scroll = Scroll::Bottom;
+                ChatView { rows: &r, scroll: &scroll, images: &mut store, selected: None }
+                    .render(f.area(), f.buffer_mut());
+            })
+            .unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("okno"));
+    }
+
+    #[test]
+    fn selected_row_highlighted() {
+        let r = rows(3);
+        let mut store = ImageStore::new(1024);
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        terminal
+            .draw(|f| {
+                let scroll = Scroll::Bottom;
+                ChatView { rows: &r, scroll: &scroll, images: &mut store, selected: Some("m1") }
+                    .render(f.area(), f.buffer_mut());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Wiersz "m1" to drugi wiersz widoku (y = 1, bo widok przewija się do dołu, a obszar ma 6 wierszy).
+        let highlighted = (0..30).any(|x| buf[(x, 1)].bg == Color::DarkGray);
+        assert!(highlighted);
+    }
+}

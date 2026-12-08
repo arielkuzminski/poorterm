@@ -1,0 +1,360 @@
+//! Dekoder: surowe linie IRC → zdarzenia Poorchata, z obsługą `BATCH multiline`.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use super::tags::{
+    Attachment, EmoteDef, Embed, Gifter, ReplyMeta, Rgb, Subscription, decode_reply_message,
+    parse_attachment_value, parse_attachments, parse_color, parse_embed_value, parse_gifter,
+    parse_subscription,
+};
+use crate::irc::proto::RawMessage;
+
+/// Wiadomość czatu po złożeniu (także z wielowierszowego batcha).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatLine {
+    pub target: String,
+    pub msgid: Option<String>,
+    pub label: Option<String>,
+    pub nick: String,
+    pub user_id: Option<u64>,
+    pub color: Option<Rgb>,
+    pub subscription: Option<Subscription>,
+    pub gifter: Option<Gifter>,
+    pub reply_to: Option<String>,
+    pub reply: Option<ReplyMeta>,
+    pub attachments: Vec<Attachment>,
+    pub text: String,
+    pub is_notice: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerEvent {
+    Welcome,
+    LoginOk,
+    NickChanged { old: String, new: String },
+    Joined { channel: String, nick: String, channel_id: Option<u64> },
+    Parted { channel: String, nick: String },
+    Names { channel: String, entries: Vec<(String, String)> },
+    Mode { channel: String, change: String, nick: Option<String> },
+    Message(ChatLine),
+    Embed { channel: String, msgid: String, embed: Embed },
+    Attachment { channel: String, msgid: String, attachment: Attachment },
+    ClearMessage { channel: String, msgid: String },
+    ClearUser { channel: String, nick: String },
+    Emoticon { channel: String, action: String, emote: EmoteDef },
+    Settings(Value),
+    Blocks(Vec<String>),
+    Ping(String),
+    Error(String),
+    Other(RawMessage),
+}
+
+/// Otwarty `BATCH +ref multiline`: linia otwierająca i dotychczasowy tekst.
+struct OpenBatch {
+    open: RawMessage,
+    text: String,
+    lines: usize,
+}
+
+#[derive(Default)]
+pub struct Decoder {
+    batches: HashMap<String, OpenBatch>,
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Przetwarza jedną linię i zwraca zdarzenia gotowe do dalszej obsługi.
+    pub fn feed(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
+        match msg.command.as_str() {
+            "BATCH" => self.batch(msg),
+            "PRIVMSG" | "NOTICE" => self.chat(msg),
+            "EMBED" => one(embed_event(&msg)),
+            "ATTACHMENT" => one(attachment_event(&msg)),
+            "CLEARMESSAGE" => one(match (msg.params.first(), msg.params.get(1)) {
+                (Some(ch), Some(id)) => ServerEvent::ClearMessage { channel: ch.clone(), msgid: id.clone() },
+                _ => ServerEvent::Other(msg),
+            }),
+            "CLEAR" => one(match (msg.params.first(), msg.params.get(1)) {
+                (Some(ch), Some(nick)) => ServerEvent::ClearUser { channel: ch.clone(), nick: nick.clone() },
+                _ => ServerEvent::Other(msg),
+            }),
+            "EMOTICON" => one(emoticon_event(&msg)),
+            "JOIN" => one(join_event(&msg)),
+            "PART" => one(match msg.params.first() {
+                Some(ch) => ServerEvent::Parted {
+                    channel: ch.clone(),
+                    nick: msg.nick().unwrap_or_default().to_string(),
+                },
+                None => ServerEvent::Other(msg),
+            }),
+            "NICK" => one(match (msg.nick(), msg.params.first()) {
+                (Some(old), Some(new)) => ServerEvent::NickChanged { old: old.to_string(), new: new.clone() },
+                _ => ServerEvent::Other(msg),
+            }),
+            "353" => one(names_event(&msg)),
+            "MODE" => one(mode_event(&msg)),
+            "SETTINGS" => one(match msg.params.last().and_then(|p| serde_json::from_str(p).ok()) {
+                Some(v) => ServerEvent::Settings(v),
+                None => ServerEvent::Other(msg),
+            }),
+            "BLOCKS" => one(ServerEvent::Blocks(msg.params.last().map(|p| p.split(',').map(str::to_string).collect()).unwrap_or_default())),
+            "PING" => one(ServerEvent::Ping(msg.params.last().cloned().unwrap_or_default())),
+            "001" => one(ServerEvent::Welcome),
+            "ERROR" => one(ServerEvent::Error(msg.params.last().cloned().unwrap_or_default())),
+            _ => one(ServerEvent::Other(msg)),
+        }
+    }
+
+    fn batch(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
+        let Some(reference) = msg.params.first() else {
+            return vec![ServerEvent::Other(msg)];
+        };
+        if let Some(id) = reference.strip_prefix('+') {
+            if msg.params.get(1).map(String::as_str) == Some("multiline") {
+                self.batches.insert(id.to_string(), OpenBatch { open: msg, text: String::new(), lines: 0 });
+            }
+            return Vec::new();
+        }
+        if let Some(id) = reference.strip_prefix('-') {
+            return match self.batches.remove(id) {
+                Some(batch) => one(ServerEvent::Message(chat_line(&batch.open, batch.text, false))),
+                None => Vec::new(),
+            };
+        }
+        Vec::new()
+    }
+
+    fn chat(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
+        let is_notice = msg.command == "NOTICE";
+        let text = msg.params.get(1).cloned().unwrap_or_default();
+        if let Some(batch_id) = msg.tag("batch") {
+            if let Some(batch) = self.batches.get_mut(batch_id) {
+                if msg.tag("multiline-concat").is_some() {
+                    batch.text.push_str(&text);
+                } else {
+                    if batch.lines > 0 {
+                        batch.text.push('\n');
+                    }
+                    batch.text.push_str(&text);
+                }
+                batch.lines += 1;
+                return Vec::new();
+            }
+            return Vec::new();
+        }
+        let target = msg.params.first().map(String::as_str).unwrap_or("");
+        // `NOTICE <nick> LOGIN :…correctly…` — potwierdzenie logowania (research 09).
+        let login_reply = is_notice && msg.params.iter().any(|p| p == "LOGIN");
+        if login_reply {
+            let answer = msg.params.last().map(String::as_str).unwrap_or("");
+            return if answer.contains("correctly") {
+                one(ServerEvent::LoginOk)
+            } else {
+                one(ServerEvent::Other(msg))
+            };
+        }
+        if target.starts_with('#') {
+            return one(ServerEvent::Message(chat_line(&msg, text, is_notice)));
+        }
+        one(ServerEvent::Other(msg))
+    }
+}
+
+fn one(ev: ServerEvent) -> Vec<ServerEvent> {
+    vec![ev]
+}
+
+fn chat_line(msg: &RawMessage, text: String, is_notice: bool) -> ChatLine {
+    ChatLine {
+        target: msg.params.first().cloned().unwrap_or_default(),
+        msgid: msg.tag("msgid").map(str::to_string),
+        label: msg.tag("label").map(str::to_string),
+        nick: msg.nick().unwrap_or_default().to_string(),
+        user_id: msg.tag("poorchat.net/user-id").and_then(|v| v.parse().ok()),
+        color: msg.tag("poorchat.net/color").and_then(parse_color),
+        subscription: msg.tag("poorchat.net/subscription").and_then(parse_subscription),
+        gifter: msg.tag("poorchat.net/subscriptiongifter").and_then(parse_gifter),
+        reply_to: msg.tag("reply").map(str::to_string),
+        reply: msg.tag("replymessage").and_then(decode_reply_message),
+        attachments: msg.tag("poorchat.net/attachment").map(parse_attachments).unwrap_or_default(),
+        text,
+        is_notice,
+    }
+}
+
+fn json_param(msg: &RawMessage, index: usize) -> Option<Value> {
+    serde_json::from_str(msg.params.get(index)?).ok()
+}
+
+fn embed_event(msg: &RawMessage) -> ServerEvent {
+    let channel = msg.params.first().cloned().unwrap_or_default();
+    let embed = json_param(msg, 1).and_then(|v| parse_embed_value(&v));
+    match (msg.tag("msgid"), embed) {
+        (Some(id), Some(embed)) => ServerEvent::Embed { channel, msgid: id.to_string(), embed },
+        _ => ServerEvent::Other(msg.clone()),
+    }
+}
+
+fn attachment_event(msg: &RawMessage) -> ServerEvent {
+    let channel = msg.params.first().cloned().unwrap_or_default();
+    let attachment = json_param(msg, 1).and_then(|v| parse_attachment_value(&v));
+    match (msg.tag("msgid"), attachment) {
+        (Some(id), Some(attachment)) => ServerEvent::Attachment { channel, msgid: id.to_string(), attachment },
+        _ => ServerEvent::Other(msg.clone()),
+    }
+}
+
+fn emoticon_event(msg: &RawMessage) -> ServerEvent {
+    let channel = msg.params.first().cloned();
+    let action = msg.params.get(1).cloned();
+    let emote = msg.params.get(2).and_then(|p| serde_json::from_str::<EmoteDef>(p).ok());
+    match (channel, action, emote) {
+        (Some(channel), Some(action), Some(emote)) => ServerEvent::Emoticon { channel, action, emote },
+        _ => ServerEvent::Other(msg.clone()),
+    }
+}
+
+fn join_event(msg: &RawMessage) -> ServerEvent {
+    match msg.params.first() {
+        Some(channel) => ServerEvent::Joined {
+            channel: channel.clone(),
+            nick: msg.nick().unwrap_or_default().to_string(),
+            channel_id: msg.tag("poorchat.net/channel-id").and_then(|v| v.parse().ok()),
+        },
+        None => ServerEvent::Other(msg.clone()),
+    }
+}
+
+/// `353 <ja> = #kanał :@nick1 +nick2` → `(nick, prefiksy)`.
+fn names_event(msg: &RawMessage) -> ServerEvent {
+    let channel = msg.params.get(2).cloned().unwrap_or_default();
+    let entries = msg
+        .params
+        .last()
+        .map(|list| {
+            list.split_whitespace()
+                .map(|raw| {
+                    let nick = raw.trim_start_matches(['~', '&', '@', '%', '+']);
+                    let prefix = &raw[..raw.len() - nick.len()];
+                    (nick.to_string(), prefix.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ServerEvent::Names { channel, entries }
+}
+
+fn mode_event(msg: &RawMessage) -> ServerEvent {
+    match msg.params.first() {
+        Some(channel) if msg.params.len() >= 2 => ServerEvent::Mode {
+            channel: channel.clone(),
+            change: msg.params[1].clone(),
+            nick: msg.params.get(2).cloned(),
+        },
+        _ => ServerEvent::Other(msg.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::irc::proto::parse_line;
+
+    fn feed_all(dec: &mut Decoder, lines: &[&str]) -> Vec<ServerEvent> {
+        lines
+            .iter()
+            .filter_map(|l| parse_line(l))
+            .flat_map(|m| dec.feed(m))
+            .collect()
+    }
+
+    #[test]
+    fn multiline_batch_joins_lines() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            "@msgid=m1;poorchat.net/color=#ff0000 :nick1!u@h BATCH +x multiline #pancernik",
+            "@batch=x :nick1!u@h PRIVMSG #pancernik :linia pierwsza",
+            "@batch=x :nick1!u@h PRIVMSG #pancernik :linia druga,",
+            "@batch=x;multiline-concat :nick1!u@h PRIVMSG #pancernik : a dalej sklejona",
+            "BATCH -x",
+        ]);
+        assert_eq!(events.len(), 1);
+        let ServerEvent::Message(line) = &events[0] else { panic!("{events:?}") };
+        assert_eq!(line.text, "linia pierwsza\nlinia druga, a dalej sklejona");
+        assert_eq!(line.msgid.as_deref(), Some("m1"));
+        assert_eq!(line.color, Some((255, 0, 0)));
+        assert_eq!(line.nick, "nick1");
+    }
+
+    #[test]
+    fn server_split_long_line_is_one_message() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[":nick2!u@h PRIVMSG #pancernik :bardzo długa wiadomość"]);
+        assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "bardzo długa wiadomość"));
+    }
+
+    #[test]
+    fn embed_event_carries_msgid() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            r#"@msgid=ef22 :beagle.poorchat.net EMBED #pancernik :{"type": "link", "url": "https://youtu.be/x", "provider": "YouTube"}"#,
+        ]);
+        let ServerEvent::Embed { msgid, embed, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(msgid, "ef22");
+        assert_eq!(embed.provider.as_deref(), Some("YouTube"));
+    }
+
+    #[test]
+    fn attachment_only_message_has_empty_text() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            r#"@msgid=a1;poorchat.net/attachment=[{"id":"x","type":"file","name":"m.mid","size":5,"url":"https://cdn.poorchat.net/m"}] :nick3!u@h PRIVMSG #pancernik :"#,
+        ]);
+        let ServerEvent::Message(line) = &events[0] else { panic!("{events:?}") };
+        assert_eq!(line.text, "");
+        assert_eq!(line.attachments.len(), 1);
+    }
+
+    #[test]
+    fn login_notice_is_login_ok() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            ":Poorchat!s@h NOTICE Wotan91 LOGIN :You have been correctly logged in",
+        ]);
+        assert_eq!(events, vec![ServerEvent::LoginOk]);
+    }
+
+    #[test]
+    fn unknown_command_is_other() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[":srv FOOBAR #k :x"]);
+        assert!(matches!(&events[0], ServerEvent::Other(m) if m.command == "FOOBAR"));
+    }
+
+    #[test]
+    fn unclosed_batch_does_not_leak() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            "BATCH +y multiline #k",
+            "@batch=y :n!u@h PRIVMSG #k :zawieszona",
+            ":n2!u@h PRIVMSG #k :zwykła wiadomość",
+        ]);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "zwykła wiadomość"));
+    }
+
+    #[test]
+    fn names_split_prefixes() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[":srv 353 me = #k :@nick1 +nick2 nick3"]);
+        let ServerEvent::Names { entries, .. } = &events[0] else { panic!() };
+        assert_eq!(entries[0], ("nick1".to_string(), "@".to_string()));
+        assert_eq!(entries[1], ("nick2".to_string(), "+".to_string()));
+        assert_eq!(entries[2], ("nick3".to_string(), String::new()));
+    }
+}

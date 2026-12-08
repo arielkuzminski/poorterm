@@ -1,0 +1,179 @@
+//! Oś czasu kanału: najwyżej `TIMELINE_CAP` wiadomości, bez duplikatów po `id`.
+
+use std::collections::VecDeque;
+
+use super::message::Message;
+
+pub const TIMELINE_CAP: usize = 2000;
+
+#[derive(Default)]
+pub struct Timeline {
+    items: VecDeque<Message>,
+}
+
+impl Timeline {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Dopisuje wiadomość na koniec; najstarsze ponad limit są usuwane.
+    pub fn push(&mut self, m: Message) {
+        self.items.push_back(m);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.items.len() > TIMELINE_CAP {
+            self.items.pop_front();
+        }
+    }
+
+    fn contains_id(&self, id: &str) -> bool {
+        self.items.iter().any(|m| m.id.as_deref() == Some(id))
+    }
+
+    /// Scala historię z REST z tym, co już jest (IRC). Duplikaty po `id` są pomijane,
+    /// porządek wg czasu, limit zachowuje najnowsze.
+    pub fn merge_history(&mut self, items: Vec<Message>) {
+        for m in items {
+            let dup = m.id.as_deref().is_some_and(|id| self.contains_id(id));
+            if !dup {
+                self.items.push_back(m);
+            }
+        }
+        let mut v: Vec<Message> = std::mem::take(&mut self.items).into();
+        v.sort_by_key(|m| m.time);
+        self.items = v.into();
+        self.trim();
+    }
+
+    /// Dokłada starsze wiadomości na początek. Zwraca liczbę faktycznie dodanych.
+    pub fn prepend_older(&mut self, items: Vec<Message>) -> usize {
+        let mut fresh: Vec<Message> = items
+            .into_iter()
+            .filter(|m| !m.id.as_deref().is_some_and(|id| self.contains_id(id)))
+            .collect();
+        fresh.sort_by_key(|m| m.time);
+        let added = fresh.len();
+        for m in fresh.into_iter().rev() {
+            self.items.push_front(m);
+        }
+        // Przy dokładaniu odcinamy najnowsze, żeby nie gubić kotwicy przewijania z góry.
+        while self.items.len() > TIMELINE_CAP {
+            self.items.pop_back();
+        }
+        added
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Message> {
+        self.items.iter_mut().find(|m| m.id.as_deref() == Some(id))
+    }
+
+    pub fn by_label_mut(&mut self, label: &str) -> Option<&mut Message> {
+        self.items.iter_mut().find(|m| m.label.as_deref() == Some(label))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Message> {
+        self.items.iter().find(|m| m.id.as_deref() == Some(id))
+    }
+
+    /// Usuwa wiadomość o `id`; `true`, gdy coś usunięto.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|m| m.id.as_deref() != Some(id));
+        self.items.len() != before
+    }
+
+    /// Usuwa wszystkie wiadomości danego nicka. Zwraca liczbę usuniętych.
+    pub fn remove_nick(&mut self, nick: &str) -> usize {
+        let before = self.items.len();
+        self.items.retain(|m| m.nick != nick);
+        before - self.items.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Message> {
+        self.items.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Message> {
+        self.items.iter_mut()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// `id` najstarszej wiadomości z identyfikatorem (punkt startowy dla starszej historii).
+    pub fn oldest_id(&self) -> Option<&str> {
+        self.items.iter().find_map(|m| m.id.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn msg(id: &str, secs: i64) -> Message {
+        let mut m = crate::model::message::Message::from_history(&crate::api::HistoryItem {
+            id: id.into(),
+            is_notice: false,
+            text: "t".into(),
+            nick: Some("n".into()),
+            user_id: None,
+            color: None,
+            user_status: String::new(),
+            created_at: chrono::Utc.timestamp_opt(secs, 0).unwrap(),
+            reply_to: None,
+            reply: None,
+            subscription: None,
+            gifter: None,
+            attachments: vec![],
+            embeds: vec![],
+        });
+        m.touch();
+        m
+    }
+
+    #[test]
+    fn history_merge_dedupes() {
+        let mut t = Timeline::new();
+        t.push(msg("a", 10));
+        t.push(msg("b", 20));
+        t.merge_history(vec![msg("b", 20), msg("c", 30), msg("0", 5)]);
+        let ids: Vec<&str> = t.iter().filter_map(|m| m.id.as_deref()).collect();
+        assert_eq!(ids, vec!["0", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn timeline_cap_2000() {
+        let mut t = Timeline::new();
+        for i in 0..2010 {
+            t.push(msg(&format!("m{i}"), i));
+        }
+        assert_eq!(t.len(), TIMELINE_CAP);
+        assert_eq!(t.oldest_id(), Some("m10"));
+    }
+
+    #[test]
+    fn prepend_older_skips_duplicates() {
+        let mut t = Timeline::new();
+        t.push(msg("b", 20));
+        let added = t.prepend_older(vec![msg("a", 10), msg("b", 20)]);
+        assert_eq!(added, 1);
+        assert_eq!(t.oldest_id(), Some("a"));
+    }
+
+    #[test]
+    fn remove_nick_counts() {
+        let mut t = Timeline::new();
+        t.push(msg("a", 1));
+        t.push(msg("b", 2));
+        assert_eq!(t.remove_nick("n"), 2);
+        assert!(t.is_empty());
+    }
+}

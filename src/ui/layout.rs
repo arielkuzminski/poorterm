@@ -1,0 +1,702 @@
+//! Układ: wiadomość × szerokość → wiersze ekranu (tekst, emotki 2×1, miniatury z kartą, cytat).
+
+use chrono::Local;
+use ratatui::style::{Color, Modifier, Style};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::{
+    emotes::EmoteSet,
+    media::{FontSize, thumb_cells},
+    model::{Message, MessageState, Timeline},
+    poorchat::tags::{Attachment, AttachmentKind, Embed},
+    text::{Inline, TextStyle, irc_color_rgb, tokenize},
+};
+
+/// Najwyżej tyle wierszy zajmuje miniatura.
+pub const MAX_THUMB_ROWS: u16 = 6;
+/// Wiadomości od tego samego autora w tym odstępie dostają `›` zamiast odznak i nicka.
+const CONTINUATION_SECS: i64 = 300;
+/// Wcięcie zawiniętych wierszy (szerokość `HH:MM `).
+const INDENT: u16 = 6;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowSpan {
+    Text { x: u16, text: String, style: Style },
+    Emote { x: u16, file: String, name: String },
+    Block { x: u16, key: String, url: String, cols: u16, rows: u16, row_in_block: u16 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualRow {
+    pub msg_id: Option<String>,
+    pub msg_index: usize,
+    pub spans: Vec<RowSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutOpts {
+    pub width: u16,
+    pub font: FontSize,
+    pub images: bool,
+    pub emotes_as_images: bool,
+}
+
+/// Klucz unieważniający cache układu.
+#[derive(Clone, Debug, PartialEq)]
+struct Signature {
+    len: usize,
+    revs: u64,
+    opts: LayoutOpts,
+    egen: u64,
+}
+
+/// Cache całej listy wierszy; przebudowa tylko po zmianie wiadomości, szerokości lub emotek.
+#[derive(Default)]
+pub struct LayoutCache {
+    rows: Vec<VisualRow>,
+    signature: Option<Signature>,
+    rebuilds: u64,
+}
+
+impl LayoutCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn rows(&mut self, timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts) -> &[VisualRow] {
+        let revs = timeline
+            .iter()
+            .fold(0u64, |acc, m| acc.wrapping_mul(31).wrapping_add(m.rev).wrapping_add(m.id.is_some() as u64));
+        let sig = Signature { len: timeline.len(), revs, opts: opts.clone(), egen: emotes.generation() };
+        if self.signature.as_ref() != Some(&sig) {
+            self.rows = build_rows(timeline, emotes, opts);
+            self.signature = Some(sig);
+            self.rebuilds += 1;
+        }
+        &self.rows
+    }
+
+    /// Ile razy przebudowano układ (do testów cache).
+    pub fn rebuilds(&self) -> u64 {
+        self.rebuilds
+    }
+}
+
+fn build_rows(timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts) -> Vec<VisualRow> {
+    let mut out = Vec::new();
+    let mut prev: Option<(&str, i64)> = None;
+    for (index, m) in timeline.iter().enumerate() {
+        let continuation = match prev {
+            Some((nick, t)) => {
+                !m.is_notice && nick == m.nick && (m.time.timestamp() - t).abs() < CONTINUATION_SECS
+            }
+            None => false,
+        };
+        prev = Some((m.nick.as_str(), m.time.timestamp()));
+        out.extend(layout_message(m, index, continuation, emotes, opts));
+    }
+    out
+}
+
+/// Kawałek treści przed zawinięciem.
+#[derive(Clone, Debug)]
+enum Piece {
+    Word(String, Style),
+    Space(Style),
+    Emote { file: String, name: String },
+    Break,
+}
+
+fn style_of(ts: TextStyle, base: Style) -> Style {
+    let mut s = base;
+    if ts.bold {
+        s = s.add_modifier(Modifier::BOLD);
+    }
+    if ts.italic {
+        s = s.add_modifier(Modifier::ITALIC);
+    }
+    if ts.underline {
+        s = s.add_modifier(Modifier::UNDERLINED);
+    }
+    if let Some(fg) = ts.fg {
+        let (r, g, b) = irc_color_rgb(fg);
+        s = s.fg(Color::Rgb(r, g, b));
+    }
+    if let Some(bg) = ts.bg {
+        let (r, g, b) = irc_color_rgb(bg);
+        s = s.bg(Color::Rgb(r, g, b));
+    }
+    s
+}
+
+fn push_text_pieces(out: &mut Vec<Piece>, text: &str, style: Style) {
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut Vec<Piece>| {
+        if !word.is_empty() {
+            out.push(Piece::Word(std::mem::take(word), style));
+        }
+    };
+    for c in text.chars() {
+        match c {
+            '\n' => {
+                flush(&mut word, out);
+                out.push(Piece::Break);
+            }
+            ' ' => {
+                flush(&mut word, out);
+                out.push(Piece::Space(style));
+            }
+            c => word.push(c),
+        }
+    }
+    flush(&mut word, out);
+}
+
+/// Tekst wiadomości → kawałki (z emotkami, adresami i spoilerami).
+fn message_pieces(m: &Message, emotes: &EmoteSet, opts: &LayoutOpts, base: Style) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for token in tokenize(&m.text, emotes) {
+        match token {
+            Inline::Text { text, style } => {
+                if style.spoiler {
+                    let hidden: String = text.chars().filter(|c| *c != '\n').map(|_| '█').collect();
+                    push_text_pieces(&mut out, &hidden, style_of(style, base));
+                } else {
+                    push_text_pieces(&mut out, &text, style_of(style, base));
+                }
+            }
+            Inline::Url { url, style } => {
+                let link = style_of(style, base).fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
+                out.push(Piece::Word(url, link));
+            }
+            Inline::Emote { name, file } => {
+                if opts.emotes_as_images {
+                    out.push(Piece::Emote { file, name });
+                } else {
+                    out.push(Piece::Word(name, base));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Składacz wierszy: pilnuje szerokości i wcięcia.
+struct Wrap {
+    width: u16,
+    rows: Vec<Vec<RowSpan>>,
+    cur: Vec<RowSpan>,
+    x: u16,
+    line_start: u16,
+}
+
+impl Wrap {
+    fn new(width: u16) -> Self {
+        Self { width, rows: Vec::new(), cur: Vec::new(), x: 0, line_start: 0 }
+    }
+
+    fn newline(&mut self) {
+        let row = std::mem::take(&mut self.cur);
+        self.rows.push(row);
+        self.x = INDENT;
+        self.line_start = INDENT;
+    }
+
+    fn at_line_start(&self) -> bool {
+        self.x == self.line_start
+    }
+
+    fn put_char(&mut self, c: char, style: Style) {
+        let cw = UnicodeWidthChar::width(c).unwrap_or(0) as u16;
+        if cw == 0 {
+            return;
+        }
+        if self.x + cw > self.width && !self.at_line_start() {
+            self.newline();
+        }
+        if self.x + cw > self.width {
+            // Wąski obszar: nie zapisujemy poza szerokość.
+            return;
+        }
+        if let Some(RowSpan::Text { x, text, style: s }) = self.cur.last_mut()
+            && *s == style
+            && *x + UnicodeWidthStr::width(text.as_str()) as u16 == self.x
+        {
+            text.push(c);
+            self.x += cw;
+            return;
+        }
+        self.cur.push(RowSpan::Text { x: self.x, text: c.to_string(), style });
+        self.x += cw;
+    }
+
+    fn put_word(&mut self, word: &str, style: Style) {
+        let w = UnicodeWidthStr::width(word) as u16;
+        if !self.at_line_start() && self.x + w > self.width {
+            self.newline();
+        }
+        for c in word.chars() {
+            self.put_char(c, style);
+        }
+    }
+
+    fn put_emote(&mut self, file: &str, name: &str) {
+        if !self.at_line_start() && self.x + 2 > self.width {
+            self.newline();
+        }
+        if self.x + 2 > self.width {
+            return;
+        }
+        self.cur.push(RowSpan::Emote { x: self.x, file: file.to_string(), name: name.to_string() });
+        self.x += 2;
+    }
+
+    fn put_space(&mut self, style: Style) {
+        if !self.at_line_start() && self.x < self.width {
+            self.put_char(' ', style);
+        }
+    }
+
+    fn run(&mut self, pieces: &[Piece]) {
+        for p in pieces {
+            match p {
+                Piece::Word(w, s) => self.put_word(w, *s),
+                Piece::Space(s) => self.put_space(*s),
+                Piece::Emote { file, name } => self.put_emote(file, name),
+                Piece::Break => self.newline(),
+            }
+        }
+    }
+
+    /// Kończy składanie; pusty bufor nie tworzy dodatkowego wiersza.
+    fn finish(mut self) -> Vec<Vec<RowSpan>> {
+        if !self.cur.is_empty() || self.rows.is_empty() {
+            let row = std::mem::take(&mut self.cur);
+            self.rows.push(row);
+        }
+        self.rows
+    }
+}
+
+/// Przycina tekst do `max` kolumn, dodając `…` gdy trzeba.
+pub fn truncate_width(s: &str, max: usize) -> String {
+    if UnicodeWidthStr::width(s) <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+        if w + cw + 1 > max {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+/// `1234` → `1,2 kB` (polski przecinek).
+pub fn format_size(bytes: u64) -> String {
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{},{} kB", bytes / 1000, (bytes % 1000) / 100)
+    } else {
+        format!("{},{} MB", bytes / 1_000_000, (bytes % 1_000_000) / 100_000)
+    }
+}
+
+fn gray() -> Style {
+    Style::default().fg(Color::DarkGray)
+}
+
+/// Linie karty (dostawca, tytuł, opis) do wyświetlenia obok miniatury albo samodzielnie.
+fn card_lines(provider: Option<&str>, title: Option<&str>, description: Option<&str>) -> Vec<(String, Style)> {
+    let mut out = Vec::new();
+    if let Some(p) = provider {
+        out.push((p.to_string(), gray()));
+    }
+    if let Some(t) = title {
+        out.push((t.to_string(), Style::default().add_modifier(Modifier::BOLD)));
+    }
+    if let Some(d) = description {
+        out.push((d.to_string(), gray()));
+    }
+    out
+}
+
+fn embed_card(e: &Embed) -> Vec<(String, Style)> {
+    card_lines(e.provider.as_deref(), e.title.as_deref(), e.description.as_deref())
+}
+
+fn attachment_card(a: &Attachment) -> Vec<(String, Style)> {
+    vec![(format!("[{}] {}", kind_label(&a.kind), a.name), gray())]
+}
+
+fn kind_label(kind: &AttachmentKind) -> &'static str {
+    match kind {
+        AttachmentKind::Image => "obraz",
+        AttachmentKind::Video => "wideo",
+        AttachmentKind::File => "plik",
+    }
+}
+
+/// Wszystkie wiersze jednej wiadomości (cytat, treść, miniatury z kartami).
+pub fn layout_message(
+    m: &Message,
+    msg_index: usize,
+    continuation: bool,
+    emotes: &EmoteSet,
+    opts: &LayoutOpts,
+) -> Vec<VisualRow> {
+    let width = opts.width.max(4);
+    let pending = matches!(m.state, MessageState::Pending { .. });
+    let base = if pending { gray() } else { Style::default() };
+    let msg_id = m.id.clone().or_else(|| m.label.clone());
+    let mut rows: Vec<VisualRow> = Vec::new();
+    let push_rows = |rows: &mut Vec<VisualRow>, spans: Vec<Vec<RowSpan>>| {
+        for spans in spans {
+            rows.push(VisualRow { msg_id: msg_id.clone(), msg_index, spans });
+        }
+    };
+
+    // Cytat: jeden wiersz, ucięty z `…`.
+    if let Some(reply) = &m.reply {
+        let text = if reply.deleted {
+            String::from("↩ [usunięta]")
+        } else {
+            let who = reply.nick.clone().unwrap_or_default();
+            truncate_width(&format!("↩ {who}: {}", reply.text.replace('\n', " ")), usize::from(width))
+        };
+        let spans = vec![RowSpan::Text { x: 0, text, style: gray() }];
+        rows.push(VisualRow { msg_id: msg_id.clone(), msg_index, spans });
+    }
+
+    // Nagłówek: czas, odznaki i nick, albo `›` przy kolejnej wiadomości tego autora.
+    let mut wrap = Wrap::new(width);
+    wrap.line_start = 0;
+    wrap.x = 0;
+    let time = m.time.with_timezone(&Local).format("%H:%M").to_string();
+    wrap.put_word(&time, gray());
+    wrap.put_space(base);
+    if continuation {
+        wrap.put_word("›", gray());
+        wrap.put_space(base);
+    } else {
+        for (text, style) in crate::ui::badges::badge_spans(&m.badges) {
+            wrap.put_word(&text, style);
+            wrap.put_space(base);
+        }
+        let nick_style = match m.color {
+            Some((r, g, b)) => Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
+            None => Style::default().add_modifier(Modifier::BOLD),
+        };
+        wrap.put_word(&format!("{}:", m.nick), if pending { base } else { nick_style });
+        wrap.put_space(base);
+    }
+    wrap.line_start = INDENT;
+    let mut pieces = message_pieces(m, emotes, opts, base);
+    if let MessageState::Failed = m.state {
+        pieces.push(Piece::Space(base));
+        pieces.push(Piece::Word(String::from("(nie wysłano)"), Style::default().fg(Color::Red)));
+    }
+    wrap.run(&pieces);
+    push_rows(&mut rows, wrap.finish());
+
+    // Załączniki i osadzenia: miniatura (≤ 6 wierszy) z kartą obok albo sama karta.
+    // Element: (obrazek: adres, szerokość, wysokość) i linie karty.
+    type Block = (Option<(String, u32, u32)>, Vec<(String, Style)>);
+    let mut blocks: Vec<Block> = Vec::new();
+    for a in &m.attachments {
+        match (&a.kind, &a.image) {
+            (AttachmentKind::Image, Some(img)) if !a.name.starts_with("SPOILER_") => {
+                blocks.push((Some((img.best_url().to_string(), img.width, img.height)), attachment_card(a)));
+            }
+            _ => {
+                let label = if a.name.starts_with("SPOILER_") {
+                    String::from("[spoiler]")
+                } else {
+                    format!("[{}] {} ({})", kind_label(&a.kind), a.name, format_size(a.size))
+                };
+                blocks.push((None, vec![(label, gray())]));
+            }
+        }
+    }
+    for e in &m.embeds {
+        let image = e.image.as_ref().map(|img| (img.best_url().to_string(), img.width, img.height));
+        blocks.push((image, embed_card(e)));
+    }
+    for (image, card) in blocks {
+        match image {
+            Some((url, w, h)) if opts.images && w > 0 && h > 0 => {
+                let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
+                let (cols, rows_n) = thumb_cells(w, h, opts.font, MAX_THUMB_ROWS, max_cols);
+                let card_x = INDENT + cols + 2;
+                let card_w = width.saturating_sub(card_x) as usize;
+                let key = format!("thumb:{url}");
+                let mut block_rows: Vec<Vec<RowSpan>> = Vec::new();
+                for i in 0..rows_n {
+                    let mut spans = vec![RowSpan::Block {
+                        x: INDENT,
+                        key: key.clone(),
+                        url: url.clone(),
+                        cols,
+                        rows: rows_n,
+                        row_in_block: i,
+                    }];
+                    if card_w >= 8 && let Some((text, style)) = card.get(usize::from(i)) {
+                        spans.push(RowSpan::Text {
+                            x: card_x,
+                            text: truncate_width(text, card_w),
+                            style: *style,
+                        });
+                    }
+                    block_rows.push(spans);
+                }
+                push_rows(&mut rows, block_rows);
+            }
+            _ => {
+                // Sama karta (bez miniatury): każda linia osobno, z wcięciem.
+                let mut card_rows: Vec<Vec<RowSpan>> = Vec::new();
+                for (text, style) in &card {
+                    let mut wrap = Wrap::new(width);
+                    wrap.x = INDENT;
+                    wrap.line_start = INDENT;
+                    wrap.put_word(text, *style);
+                    card_rows.extend(wrap.finish());
+                }
+                push_rows(&mut rows, card_rows);
+            }
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        model::{Badges, Message, ReplyRef},
+        poorchat::tags::{EmoteDef, ImageRef},
+    };
+    use chrono::{TimeZone, Utc};
+
+    fn opts(width: u16) -> LayoutOpts {
+        LayoutOpts { width, font: (10, 20), images: true, emotes_as_images: true }
+    }
+
+    fn base_msg(text: &str) -> Message {
+        Message {
+            id: Some("m1".into()),
+            label: None,
+            time: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+            nick: "nick1".into(),
+            color: Some((255, 0, 0)),
+            badges: Badges::default(),
+            text: text.into(),
+            reply: None,
+            attachments: vec![],
+            embeds: vec![],
+            state: MessageState::Confirmed,
+            is_notice: false,
+            rev: 0,
+        }
+    }
+
+    fn set_with(names: &[&str]) -> EmoteSet {
+        let mut set = EmoteSet::new();
+        set.set_global(
+            names
+                .iter()
+                .map(|n| EmoteDef { name: (*n).into(), file: format!("{n}.png"), subscribers_only: false })
+                .collect(),
+        );
+        set
+    }
+
+    fn text_of(rows: &[VisualRow]) -> Vec<String> {
+        rows.iter()
+            .map(|r| {
+                r.spans
+                    .iter()
+                    .map(|s| match s {
+                        RowSpan::Text { text, .. } => text.clone(),
+                        RowSpan::Emote { name, .. } => format!("<{name}>"),
+                        RowSpan::Block { .. } => "[blok]".into(),
+                    })
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn width_ok(rows: &[VisualRow], width: u16) -> bool {
+        rows.iter().all(|r| {
+            r.spans.iter().all(|s| match s {
+                RowSpan::Text { x, text, .. } => x + UnicodeWidthStr::width(text.as_str()) as u16 <= width,
+                RowSpan::Emote { x, .. } => x + 2 <= width,
+                RowSpan::Block { x, cols, .. } => x + cols <= width,
+            })
+        })
+    }
+
+    #[test]
+    fn simple_message_row() {
+        let rows = layout_message(&base_msg("hej"), 0, false, &EmoteSet::new(), &opts(60));
+        assert_eq!(rows.len(), 1);
+        let text = text_of(&rows).remove(0);
+        assert!(text.contains("nick1:"), "{text}");
+        assert!(text.ends_with("hej"), "{text}");
+    }
+
+    #[test]
+    fn continuation_uses_marker() {
+        let rows = layout_message(&base_msg("dalej"), 0, true, &EmoteSet::new(), &opts(60));
+        let text = text_of(&rows).remove(0);
+        assert!(text.contains('›'));
+        assert!(!text.contains("nick1"));
+    }
+
+    #[test]
+    fn reply_quote_row_truncated() {
+        let mut m = base_msg("odp");
+        m.reply = Some(ReplyRef {
+            id: "x".into(),
+            nick: Some("nick2".into()),
+            text: "bardzo długi cytat, który na pewno się nie zmieści w jednym wierszu".into(),
+            deleted: false,
+        });
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(30));
+        let quote = text_of(&rows).remove(0);
+        assert!(quote.starts_with("↩ nick2:"));
+        assert!(quote.ends_with('…'));
+        assert!(UnicodeWidthStr::width(quote.as_str()) <= 30);
+    }
+
+    #[test]
+    fn emote_is_two_columns() {
+        let set = set_with(&["Kappa"]);
+        let rows = layout_message(&base_msg("a Kappa b"), 0, false, &set, &opts(60));
+        let has_emote = rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Emote { file, .. } if file == "Kappa.png"));
+        assert!(has_emote);
+    }
+
+    #[test]
+    fn wraps_with_indent() {
+        let text = "słowo ".repeat(20);
+        let rows = layout_message(&base_msg(text.trim()), 0, false, &EmoteSet::new(), &opts(30));
+        assert!(rows.len() > 2);
+        for r in &rows[1..] {
+            if let Some(RowSpan::Text { x, .. }) = r.spans.first() {
+                assert!(*x >= INDENT);
+            }
+        }
+    }
+
+    #[test]
+    fn layout_never_exceeds_width() {
+        let long_word = "x".repeat(300);
+        let names: Vec<String> = (0..100).map(|i| format!("E{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let set = set_with(&refs);
+        let spam: String = names.iter().map(|n| format!("{n} ")).collect::<String>() + &long_word + " żółw 😀😀 漢字漢字";
+        for width in [20u16, 37, 80] {
+            let rows = layout_message(&base_msg(&spam), 0, false, &set, &opts(width));
+            assert!(width_ok(&rows, width), "szerokość {width}");
+        }
+    }
+
+    #[test]
+    fn thumbnail_block_and_card() {
+        let mut m = base_msg("");
+        m.embeds = vec![Embed {
+            kind: "link".into(),
+            url: "https://youtu.be/x".into(),
+            title: Some("Tytuł filmu".into()),
+            description: None,
+            provider: Some("YouTube".into()),
+            color: None,
+            image: Some(ImageRef {
+                url: "https://i.ytimg.com/x.jpg".into(),
+                signed_url: Some("https://external-1.poorchat.net/x.jpg".into()),
+                width: 704,
+                height: 332,
+            }),
+            player_url: None,
+            video_url: None,
+            quoted: None,
+        }];
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let blocks: Vec<&RowSpan> = rows.iter().flat_map(|r| &r.spans).filter(|s| matches!(s, RowSpan::Block { .. })).collect();
+        assert!(!blocks.is_empty());
+        assert!(blocks.len() <= usize::from(MAX_THUMB_ROWS));
+        assert!(text_of(&rows).iter().any(|t| t.contains("YouTube")));
+        assert!(text_of(&rows).iter().any(|t| t.contains("Tytuł filmu")));
+    }
+
+    #[test]
+    fn file_attachment_line() {
+        let mut m = base_msg("");
+        m.attachments = vec![Attachment {
+            id: "a".into(),
+            kind: AttachmentKind::File,
+            name: "utwor.mid".into(),
+            size: 1200,
+            url: "https://cdn.poorchat.net/u".into(),
+            image: None,
+        }];
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        assert!(text_of(&rows).iter().any(|t| t.contains("[plik] utwor.mid (1,2 kB)")));
+    }
+
+    #[test]
+    fn pending_is_grey_failed_marked() {
+        let mut m = base_msg("test");
+        m.state = MessageState::Failed;
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        assert!(text_of(&rows).iter().any(|t| t.contains("(nie wysłano)")));
+        m.state = MessageState::Pending { sent: std::time::Instant::now() };
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let grey = rows
+            .iter()
+            .flat_map(|r| &r.spans)
+            .any(|s| matches!(s, RowSpan::Text { style, text, .. } if text.contains("test") && style.fg == Some(Color::DarkGray)));
+        assert!(grey);
+    }
+
+    #[test]
+    fn spoiler_hidden() {
+        let m = base_msg("\x0314,14tajna\x03");
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let text = text_of(&rows).remove(0);
+        assert!(text.contains("█████"), "{text}");
+        assert!(!text.contains("tajna"));
+    }
+
+    #[test]
+    fn cache_reuses_until_rev_changes() {
+        let mut tl = Timeline::new();
+        tl.push(base_msg("a"));
+        let set = EmoteSet::new();
+        let mut cache = LayoutCache::new();
+        cache.rows(&tl, &set, &opts(40));
+        cache.rows(&tl, &set, &opts(40));
+        assert_eq!(cache.rebuilds(), 1);
+        tl.get_mut("m1").unwrap().touch();
+        cache.rows(&tl, &set, &opts(40));
+        assert_eq!(cache.rebuilds(), 2);
+        cache.rows(&tl, &set, &opts(41));
+        assert_eq!(cache.rebuilds(), 3);
+    }
+
+    #[test]
+    fn format_size_polish() {
+        assert_eq!(format_size(12), "12 B");
+        assert_eq!(format_size(1200), "1,2 kB");
+        assert_eq!(format_size(2_500_000), "2,5 MB");
+    }
+}
