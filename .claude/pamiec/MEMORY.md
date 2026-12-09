@@ -1,0 +1,5 @@
+- [Samodzielna weryfikacja grafiki](self-verify-terminal-graphics.md) — zrzuty WT robię sam przez scripts/wt_snapshot.sh, nie proszę użytkownika
+- [Kanał testowy #pancernik3](test-channel-pancernik3.md) — wysyłać wolno tylko na #pancernik3, dane zbierać podsłuchem z #pancernik
+- [Bez dodatkowych potwierdzeń](no-extra-confirmations.md) — po akceptacji planu od razu pracuję, nie pytam „czy na pewno”
+- [Dysk C: a kompilacje Rusta](disk-space-cargo-worktrees.md) — wspólny CARGO_TARGET_DIR, ≤3 agentów naraz, sprawdzaj wolne miejsce na C: przed budowaniem
+- [Uszkodzony toolchain po awarii](toolchain-corruption-segfault.md) — SIGSEGV rustc/ld = wyzerowany libLLVM.so; reinstalacja rustup + cargo clean
