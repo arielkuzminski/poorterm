@@ -2,11 +2,19 @@
 
 use std::time::Duration;
 
+use ratatui_image::protocol::Protocol;
+
 use crate::{
     api::{ChannelInfo, HistoryItem},
-    net::HttpDone,
     poorchat::{decoder::ServerEvent, tags::EmoteDef},
 };
+
+/// Gotowy obrazek zakodowany w wątku roboczym `Pool` (nie blokuje pętli UI).
+pub enum ImageReady {
+    Emote { file: String, proto: Result<Protocol, String> },
+    Thumb { key: String, result: Result<(Protocol, usize), String> },
+    Full { key: String, result: Result<Protocol, String> },
+}
 
 // Zdarzenia są krótkotrwałe (kolejka mpsc), więc różnica rozmiarów wariantów nie ma znaczenia.
 #[derive(Debug)]
@@ -28,12 +36,10 @@ pub enum DataEvent {
     Emotes { global: Vec<EmoteDef>, channel: Vec<EmoteDef> },
 }
 
-#[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum AppEvent {
     Net(NetEvent),
     Data(DataEvent),
     Input(crossterm::event::Event),
-    Http(HttpDone),
-    Tick,
+    Image(ImageReady),
 }

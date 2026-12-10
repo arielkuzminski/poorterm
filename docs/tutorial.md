@@ -1,50 +1,50 @@
 # poorterm — tutorial
 
-> **Uwaga:** tekst powstał z analizy kodu (`src/`) i dokumentów w `docs/`. Klienta nie uruchamiano na żywo.
-> Przed rozesłaniem trzeba przejść go na prawdziwym czacie `#pancernik3`.
+poorterm to lekki klient terminalowy dla Poorchata (macOS, Linux, WSL2/Windows). Czytasz i piszesz na kanale bez przeglądarki: emotki i miniatury obrazków widać w terminalu, odpowiedzi mają cytat, a wzmianki i własne wiadomości są wyraźnie wyróżnione.
 
-poorterm to klient terminalowy dla Poorchata. Czytasz i piszesz na kanale bez przeglądarki. Emotki i miniatury obrazków widać w linii tekstu, odpowiedzi mają cytat.
-
-## 1. Co działa w wersji v1
+## 1. Co działa obecnie
 
 Działa:
 
-- czytanie i pisanie na jednym kanale (domyślnie `#pancernik`),
-- automatyczne logowanie tokenem (po pierwszym logowaniu),
-- emotki jako obrazki w tekście (z nazwą tekstem, gdy obrazka jeszcze nie ma),
-- miniatury obrazków z czatu i podgląd na cały ekran,
-- odpowiedzi z cytatem (wysyłanie i wyświetlanie),
-- odznaki i kolory nicków,
-- otwieranie linków w przeglądarce lub odtwarzaczu,
-- przewijanie i ładowanie starszej historii (wymaga tokenu).
+- czytanie i pisanie na jednym kanale (domyślnie `#pancernik`), także długich wiadomości (`BATCH multiline`),
+- logowanie tokenem REST (zapisywanym z prawami `600`, także po interaktywnym wpisaniu hasła),
+- emotki w linii tekstu (Kitty, iTerm2, Sixel; w trybie półbloków czytelne nazwy tekstowe; na Retina/HiDPI wariant `/2x`),
+- miniatury obrazków (PNG/APNG, JPEG, WebP, GIF, BMP, ICO, TIFF) i pełnoekranowy podgląd skalowany przy zmianie rozmiaru okna,
+- odpowiedzi z cytatem (wysyłanie i wyświetlanie) oraz karty osadzeń z cytowanymi wiadomościami,
+- odznaki (w tym rangi z historii REST), kolory nicków, formatowanie IRC i odsłanianie spoilerów (`s`),
+- wyróżnianie własnych wiadomości (podkreślony nick i `›`) oraz wiadomości skierowanych do Ciebie (wzmianka lub odpowiedź — delikatne podświetlenie tła),
+- otwieranie linków w domyślnej przeglądarce (`open`, `xdg-open`, `rundll32.exe`) lub zewnętrznym odtwarzaczu (`config.player`, klawisz `p`),
+- przewijanie klawiaturą i kółkiem myszy oraz ładowanie starszej historii (wymaga tokenu).
 
-Nie działa w v1 (zaplanowane na później):
+Nie działa jeszcze (zaplanowane na M4/M5):
 
-- ankiety (głosowanie i tworzenie), przypięte wiadomości, moderacja (M5),
-- wysyłanie załączników,
-- animowane emotki,
-- odtwarzacz filmów w terminalu,
-- wiele kanałów naraz.
+- powiadomienia dźwiękowe przy wzmiance/odpowiedzi (czeka na research 10 i ADR-0007),
+- animowane emotki i GIF-y (rysuje się pierwsza widoczna klatka),
+- ankiety (głosowanie), przypięte wiadomości, oceny, moderacja i wiele kanałów naraz (M5),
+- wysyłanie załączników.
 
 ## 2. Uruchamianie
 
-Klient uruchamiasz poleceniem `poorterm`, opcjonalnie z kanałem:
+Klient uruchamiasz poleceniem `poorterm`, opcjonalnie z kanałem i wyborem protokołu graficznego:
 
 ```bash
-poorterm               # #pancernik (domyślnie)
-poorterm #pancernik3   # inny kanał, ma pierwszeństwo nad config.toml
+poorterm                             # #pancernik, automatyczny protokół graficzny
+poorterm '#pancernik3'               # inny kanał (ma pierwszeństwo nad config.toml)
+poorterm --protocol=kitty '#pancernik' # wymuszenie: auto | kitty | iterm2 | sixel | halfblocks
 ```
 
-Pierwszy argument zaczynający się od `#` to kanał. Nazwa musi zaczynać się od `#` i zawierać tylko litery, cyfry, `_`, `-` i `#`.
+Pierwszy argument zaczynający się od `#` to kanał. Nazwa musi zaczynać się od `#` i zawierać tylko litery, cyfry, `_`, `-` i `#`. Gdy automatyczne wykrywanie terminala nie rozpozna protokołu graficznego, klient bezpiecznie używa półbloków Unicode i tekstowych nazw emotek.
 
 ### Plik konfiguracyjny (opcjonalny)
 
 `~/.config/poorterm/config.toml` (albo `$XDG_CONFIG_HOME/poorterm/config.toml`):
 
 ```toml
-channel = "#pancernik"   # domyślny kanał
-user = "twoj_nick"       # podpowiedź loginu przy pytaniu o hasło
-irc_log = "/ścieżka/do/log.txt"   # opcjonalnie: zapis ruchu IRC do pliku
+channel = "#pancernik"            # domyślny kanał
+user = "twoj_nick"                # podpowiedź loginu przy pytaniu o hasło
+protocol = "auto"                 # auto | kitty | iterm2 | sixel | halfblocks
+player = ["mpv", "{url}"]         # opcjonalny odtwarzacz wideo/audio (klawisz p)
+# irc_log = "/ścieżka/do/irc.log" # opcjonalny log ruchu IRC (maskuje sekrety, prawa 600)
 ```
 
 Nieznane klucze powodują błąd, więc literówka zostanie od razu wykryta.
@@ -53,125 +53,110 @@ Nieznane klucze powodują błąd, więc literówka zostanie od razu wykryta.
 
 Klient próbuje kolejno trzech sposobów:
 
-1. **Zapisany token.** Plik `~/.local/state/poorterm/token`. Przy poprawnym tokenie nic nie pytamy.
+1. **Zapisany token.** Plik `~/.local/state/poorterm/token` (prawa `600` w katalogu `700`). Przy zbyt szerokich uprawnieniach na Unixie klient przerwie start i poprosi o `chmod 600`.
 2. **Zmienne środowiskowe** `POORTERM_USER` i `POORTERM_PASSWORD`. Klient loguje się przez REST i zapisuje token.
-3. **Pytanie w terminalu.** Login (jeśli nie ma go w `config.toml`) i hasło bez echa.
+3. **Pytanie w terminalu.** Login (jeśli nie ma go w `config.toml`) i hasło bez echa → logowanie przez REST i zapis tokenu (zapasowo `LOGIN` na IRC, gdyby REST odmówił).
 
-Jeśli serwer wymaga kodu z e-maila, klient zapyta o kod i po nim zapisze token.
+Jeśli serwer wymaga kodu z e-maila (HTTP 402), klient zapyta o kod i po weryfikacji zapisze token.
 
-Hasła nie wpisuj do repo ani do czatu. Zmienne eksportuj z pliku poza repo:
-
-```bash
-export POORTERM_USER='twoj_nick'
-export POORTERM_PASSWORD='twoje_haslo'
-```
-
-Plik `~/.config/poorterm/env` z prawami `600` ładujesz ręcznie (`. ~/.config/poorterm/env`). Klient sam go nie czyta.
+Hasła nie wpisuj do repo ani do czatu. Zmienne możesz eksportować z pliku poza repo (`~/.config/poorterm/env` z prawami `600`, ładowanego ręcznie przez `. ~/.config/poorterm/env`).
 
 Po udanym logowaniu token działa przy następnych startach. Aby wymusić ponowne logowanie, usuń `~/.local/state/poorterm/token`.
 
 ## 4. Pisanie
 
-Pole wpisywania jest na dole. Pisz zwykłym tekstem i naciśnij `Enter`, aby wysłać.
+Pole wpisywania jest na dole i przewija się poziomo, gdy tekst jest szerszy niż okno. Dłuższe wiadomości (> 400 B) są automatycznie wysyłane jako IRCv3 `BATCH multiline`.
 
 | Klawisz | Działanie |
 |---|---|
 | `Enter` | wysyła wiadomość (puste pole nic nie robi) |
 | `←` `→` | przesuwa kursor |
-| `Home` `End` | początek i koniec linii |
+| `Home` / `Ctrl+A` | początek linii |
+| `End` / `Ctrl+E` | koniec linii |
 | `Backspace` `Delete` | kasuje znak przed i za kursorem |
 | `Ctrl+W` | kasuje słowo przed kursorem |
 | `Tab` | dopełnia nick (`kasia: `) albo emotkę (`Kappa `) |
 | `Shift+Tab` | poprzednie dopasowanie (cykl przez wszystkie) |
-| `Esc` | anuluje odpowiedź, którą przygotowujesz |
-| `Ctrl+C` | wyjście z programu |
-| `/quit` (wpisane i `Enter`) | wyjście z programu |
+| `Esc` | anuluje przygotowywaną odpowiedź |
+| `Ctrl+C` lub `/quit` | wyjście z programu |
 
-Wysyłanie ma ograniczenie tempa. Gdy piszesz zbyt szybko, zobaczysz „za szybko — poczekaj chwilę”.
+Wysyłanie ma ograniczenie tempa (300 ms). Gdy piszesz zbyt szybko, zobaczysz „za szybko — poczekaj chwilę”.
 
-## 5. Przewijanie historii
+## 5. Wyróżnianie wiadomości
 
-| Klawisz | Działanie |
+- **Twoje wiadomości:** nick jest **podkreślony** (a w kolejnych wiadomościach z rzędu podkreślony jest znak `›`).
+- **Wiadomości skierowane do Ciebie:** gdy ktoś wymieni Twój nick (bez względu na wielkość liter, z granicami słowa, np. `@Nick`, `nick:`) albo odpowie na Twoją wiadomość, cały wiersz dostaje delikatne ciepłe tło. Zaznaczenie w trybie wyboru (`DarkGray`) i spoilery zachowują czytelność.
+
+## 6. Przewijanie historii
+
+| Klawisz / akcja | Działanie |
 |---|---|
 | `PgUp` `PgDn` | przewija o stronę |
-| `PgUp` przy samej górze | ładuje starsze wiadomości (wymaga tokenu) |
+| `Ctrl+U` `Ctrl+D` | przewija o pół strony (wygodne na laptopach i MacBookach) |
+| Kółko myszy | przewija po 3 wiersze |
+| Przewinięcie w górę na samym szczycie | ładuje starsze wiadomości z REST (wymaga tokenu) |
 
-Nowa wiadomość, gdy przewijasz w górę, nie przesuwa widoku. Wróć na dół, przewijając w dół.
+Nowe wiadomości, gdy jesteś przewinięty w górę, nie przesuwają widoku — w pasku stanu rośnie licznik `↓ N nowych`.
 
-## 6. Odpowiedź na wiadomość
+## 7. Tryb wyboru wiadomości i odpowiedzi
 
-1. Wejdź w tryb wyboru: `↑` przy pustym polu albo `Ctrl+↑` w dowolnym momencie. Zaznaczona zostaje ostatnia wiadomość.
-2. `↑` i `↓` przesuwają zaznaczenie między wiadomościami.
-3. Naciśnij `r`. Odpowiedź zostaje przypisana do zaznaczonej wiadomości.
-4. Napisz treść i naciśnij `Enter`.
-5. Żeby anulować odpowiedź przed wysłaniem, naciśnij `Esc` w zwykłym trybie.
-
-Ograniczenia:
-
-- Odpowiedzieć można tylko na wiadomość z identyfikatorem serwera. Świeżo wysłana wiadomość może jeszcze nie mieć identyfikatora. Wtedy zobaczysz „tej wiadomości nie można jeszcze przypisać do odpowiedzi”. Spróbuj za chwilę.
-- Cytat pokazuje jeden poziom. Odpowiedź na odpowiedź pokazuje tylko bezpośredni oryginał.
-- W irssi cytat nie jest widoczny. Irssi ignoruje znacznik odpowiedzi.
-
-Zamiast cytatu możesz po prostu zacząć od nicka: wpisz kilka liter i `Tab`.
-
-## 7. Tryb wyboru wiadomości
-
-Wejście: `↑` (przy pustym polu) albo `Ctrl+↑`. Zaznaczona wiadomość ma wyróżnienie.
+Wejście: `↑` (przy pustym polu), `Alt+↑` (szczególnie na macOS, gdzie `Ctrl+↑` przejmuje Mission Control) albo `Ctrl+↑`. Widok automatycznie przewija się za zaznaczeniem.
 
 | Klawisz | Działanie |
 |---|---|
-| `↑` `↓` | przesuwa zaznaczenie |
-| `r` | odpowiedź na zaznaczoną wiadomość (wraca do pisania) |
+| `↑` / `k` oraz `↓` / `j` | przesuwa zaznaczenie (z autoprzewijaniem) |
+| `r` | odpowiedź z cytatem na zaznaczoną wiadomość |
 | `Enter` lub `v` | obrazek: otwiera podgląd na cały ekran; bez obrazka: otwiera pierwszy link |
-| `o` | otwiera pierwszy link w wiadomości |
+| `o` | otwiera pierwszy link/załącznik w przeglądarce |
+| `p` | otwiera film/audio (lub pierwszy link) w odtwarzaczu z `config.player` (zapasowo przeglądarka) |
+| `s` | odsłania lub ponownie ukrywa spoilery w zaznaczonej wiadomości |
 | `1`–`9` | otwiera link o podanym numerze |
 | `Esc` | wychodzi z trybu wyboru |
 
-Jeśli w wiadomości nie ma ani obrazka, ani linku, `Enter` tylko wraca do pisania.
+Ograniczenia odpowiedzi:
+- Odpowiedzieć można tylko na wiadomość potwierdzoną przez serwer (`msgid`).
+- Cytat pokazuje jeden poziom (bezpośredni oryginał).
 
 ## 8. Podgląd obrazka
 
-Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem.
+Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem. Zmiana rozmiaru okna automatycznie przelicza wielkość podglądu.
 
 | Klawisz | Działanie |
 |---|---|
 | `Esc` lub `q` | wraca do zaznaczenia |
-| `o` | otwiera oryginalny link w przeglądarce |
+| `o` | otwiera link w przeglądarce |
+| `p` | otwiera link w odtwarzaczu z `config.player` |
 
-Podglądu nie da się otworzyć, jeśli obrazka nie udało się pobrać. Wtedy w pasku stanu pojawia się komunikat „podgląd: …”.
+## 9. Linki i prywatność obrazków
 
-## 9. Linki
-
-Link otwiera się w przeglądarce (lub odtwarzaczu, jeśli system tak to ustawi). Klient otwiera tylko adresy z listy dozwolonych, np. YouTube i `poorchat.net`. Pozostałe są odrzucane z komunikatem.
+- **Otwieranie linków (`o`, `p`, `1–9`):** akceptuje każdy poprawny adres `http://` lub `https://` bez spacji i znaków sterujących. Na macOS używa `open`, na natywnym Linuksie `xdg-open` (zapasowo `$BROWSER`), a na Windows/WSL `rundll32.exe`/`explorer.exe`. Wyjście procesu przeglądarki jest wyciszone, żeby nie psuć ekranu TUI.
+- **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki).
 
 ## 10. Pasek stanu
 
-Na dole widać stan połączenia:
-
-- `łączenie…`, `połączono`,
-- `rozłączono (powód), ponawiam za Ns` — klient próbuje ponownie sam.
-
-Komunikaty o błędach (np. „kanał: …”, „historia: …”) pokazują się w pasku stanu. Znikają, gdy zaczniesz pisać nową literę.
+Na dole widać: kanał, Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`), licznik `↓ N nowych` oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` i wznawia połączenie.
 
 ## 11. Rozwiązywanie problemów
 
 | Komunikat | Co zrobić |
 |---|---|
-| `token odrzucony — usunięty, uruchom poorterm ponownie` | klient usunął stary token. Uruchom ponownie i zaloguj się hasłem |
-| `logowanie odrzucone — sprawdź login i hasło` | popraw `POORTERM_USER` / `POORTERM_PASSWORD` albo dane w konfiguracji |
-| `niepoprawna nazwa kanału: …` | nazwa musi zaczynać się od `#` i zawierać tylko dozwolone znaki |
-| `starsza historia wymaga logowania tokenem` | zaloguj się, żeby przewijać dalej w górę |
-| `to już początek historii` | nie ma starszych wiadomości |
-| `nie udało się otworzyć linku: …` | system nie ma domyślnej przeglądarki albo odtwarzacza |
-| `za szybko — poczekaj chwilę` | odczekaj chwilę i wyślij ponownie |
+| `plik tokenu (…) ma zbyt szerokie uprawnienia` | ustaw `chmod 600 ~/.local/state/poorterm/token` |
+| `token odrzucony — usunięty, uruchom poorterm ponownie` | klient usunął stary token; uruchom ponownie i zaloguj się hasłem |
+| `logowanie odrzucone — sprawdź login i hasło` | popraw `POORTERM_USER` / `POORTERM_PASSWORD` albo wpisane dane |
+| `niepoprawna nazwa kanału: …` | nazwa musi zaczynać się od `#` i zawierać tylko litery, cyfry, `_`, `-` |
+| `nieznany protokół graficzny: …` | użyj jednej z wartości: `auto`, `kitty`, `iterm2`, `sixel`, `halfblocks` |
+| `starsza historia wymaga logowania tokenem` | usuń błąd REST lub zaloguj się ponownie, żeby zapisać token |
+| `to już początek historii (lub limit bufora)` | nie ma starszych wiadomości albo bufor osiągnął limit 2000 |
+| `nie udało się otworzyć linku: …` | sprawdź, czy działa `open` (macOS), `xdg-open` / `$BROWSER` (Linux) lub interop WSL |
+| `za szybko — poczekaj chwilę` | odczekaj 300 ms i wyślij ponownie |
 
 ## Gdzie co leży
 
 | Plik | Po co |
 |---|---|
-| `~/.config/poorterm/config.toml` | kanał, login, opcjonalny log IRC |
-| `~/.config/poorterm/env` | hasło do `POORTERM_PASSWORD` (poza repo, prawa `600`) |
-| `~/.local/state/poorterm/token` | token logowania |
-| `~/.cache/poorterm/` | cache obrazków i emotek |
+| `~/.config/poorterm/config.toml` | kanał, login, `protocol`, `player`, opcjonalny `irc_log` |
+| `~/.config/poorterm/env` | opcjonalne zmienne `POORTERM_*` (poza repo, prawa `600`) |
+| `~/.local/state/poorterm/token` | token logowania (prawa `600`, katalog `700`) |
+| `~/.cache/poorterm/` | cache obrazków, emotek i list JSON (automatycznie przycinany do 100 MiB) |
 
 Katalogi można zmienić zmiennymi `XDG_CONFIG_HOME`, `XDG_STATE_HOME` i `XDG_CACHE_HOME`.

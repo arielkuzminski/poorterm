@@ -35,7 +35,6 @@ pub enum SessionOut {
     Send(String),
     Ready { nick: String },
     AuthFailed,
-    Joined,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -131,11 +130,17 @@ impl Session {
                 self.after_auth_success()
             }
             "JOIN" if self.state == SessionState::Joining => {
-                let ours = msg.nick() == Some(self.nick.as_str())
-                    && msg.params.first().map(String::as_str) == Some(self.channel.as_str());
-                if ours {
+                let nick_matches = msg.nick().is_some_and(|n| n.eq_ignore_ascii_case(&self.nick));
+                let chan_matches = msg
+                    .params
+                    .first()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(&self.channel));
+                if nick_matches && chan_matches {
+                    if let Some(actual) = msg.nick() {
+                        self.nick = actual.to_string();
+                    }
                     self.state = SessionState::Ready;
-                    vec![SessionOut::Joined, SessionOut::Ready { nick: self.nick.clone() }]
+                    vec![SessionOut::Ready { nick: self.nick.clone() }]
                 } else {
                     Vec::new()
                 }
@@ -358,5 +363,20 @@ mod tests {
         assert_eq!(got, vec![1, 2, 4, 8, 16, 30, 30]);
         b.reset();
         assert_eq!(b.next_delay().as_secs(), 1);
+    }
+
+    #[test]
+    fn join_matches_nick_case_insensitively() {
+        let now = Instant::now();
+        let mut s = Session::new(
+            Auth::Password { user: "wotan91".into(), password: SecretString::from("tajne") },
+            "#Pancernik".into(),
+        );
+        negotiate_caps(&mut s, now);
+        s.on_message(&msg(":srv 001 Guest :welcome"), now);
+        s.on_message(&msg(":Poorchat!s@h NOTICE wotan91 LOGIN :You have been correctly logged in"), now);
+        let out = s.on_message(&msg(":Wotan91!u@h JOIN #pancernik"), now);
+        assert_eq!(out, vec![SessionOut::Ready { nick: "Wotan91".into() }]);
+        assert_eq!(s.state(), SessionState::Ready);
     }
 }

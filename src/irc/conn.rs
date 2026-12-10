@@ -1,7 +1,7 @@
 //! Wątek połączenia: TLS (rustls), odczyt z limitem 100 ms, wysyłka z kolejki i ponawianie.
 
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
@@ -26,6 +26,9 @@ pub const HOST: &str = "irc.poorchat.net";
 pub const PORT: u16 = 6697;
 const READ_TICK: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const IDLE_PING: Duration = Duration::from_secs(90);
+const PING_DEADLINE: Duration = Duration::from_secs(30);
+const MAX_LINE_BUF: usize = 64 * 1024;
 
 /// Uchwyt do wysyłki: linie trafiają do kolejki wątku połączenia.
 #[derive(Clone)]
@@ -115,12 +118,27 @@ fn tls_config() -> Result<Arc<ClientConfig>, String> {
 }
 
 fn connect() -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
-    let addr = (HOST, PORT)
+    let addrs: Vec<_> = (HOST, PORT)
         .to_socket_addrs()
         .map_err(|e| format!("DNS: {e}"))?
-        .next()
-        .ok_or_else(|| String::from("DNS: brak adresu"))?;
-    let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| format!("połączenie: {e}"))?;
+        .collect();
+    if addrs.is_empty() {
+        return Err(String::from("DNS: brak adresu"));
+    }
+    let mut last_err = None;
+    let mut tcp = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                tcp = Some(stream);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        format!("połączenie: {}", last_err.map(|e| e.to_string()).unwrap_or_default())
+    })?;
     tcp.set_read_timeout(Some(READ_TICK)).map_err(|e| e.to_string())?;
     tcp.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
     let _ = tcp.set_nodelay(true);
@@ -129,21 +147,41 @@ fn connect() -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
     Ok(StreamOwned::new(conn, tcp))
 }
 
-fn write_line(stream: &mut StreamOwned<ClientConnection, TcpStream>, line: &str, log: Option<&Path>) -> io::Result<()> {
+fn open_log(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new().create(true).append(true).open(path)
+    }
+}
+
+fn write_line(
+    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    line: &str,
+    log: &mut Option<File>,
+) -> io::Result<()> {
     log_line(log, ">>", line);
     stream.write_all(line.as_bytes())?;
     stream.write_all(b"\r\n")?;
     stream.flush()
 }
 
-/// Zapis do logu wyłącznie po maskowaniu (`redact`), plik 600 gdzie to możliwe.
-fn log_line(log: Option<&Path>, dir: &str, line: &str) {
-    let Some(path) = log else { return };
+/// Zapis do logu wyłącznie po maskowaniu (`redact`), plik 600 na Unixie.
+fn log_line(log: &mut Option<File>, dir: &str, line: &str) {
+    let Some(file) = log.as_mut() else { return };
     let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ");
-    let opened = OpenOptions::new().create(true).append(true).open(path);
-    if let Ok(mut file) = opened {
-        let _ = writeln!(file, "{stamp} {dir} {}", redact(line));
-    }
+    let _ = writeln!(file, "{stamp} {dir} {}", redact(line));
 }
 
 fn run_connection(
@@ -151,37 +189,51 @@ fn run_connection(
     channel: &str,
     rx: &mpsc::Receiver<String>,
     events: &mpsc::Sender<AppEvent>,
-    log: Option<&Path>,
+    log_path: Option<&Path>,
     backoff: &mut Backoff,
 ) -> Result<(), ConnError> {
     let mut stream = connect().map_err(ConnError::Lost)?;
+    let mut log_file = log_path.and_then(|p| open_log(p).ok());
     let mut session = Session::new(auth.duplicate(), channel.to_string());
     let mut decoder = Decoder::new();
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut ready = false;
+    let mut last_rx = Instant::now();
+    let mut ping_sent: Option<Instant> = None;
 
-    let send_all = |stream: &mut StreamOwned<ClientConnection, TcpStream>, outs: Vec<SessionOut>| -> Result<(), ConnError> {
+    let send_all = |stream: &mut StreamOwned<ClientConnection, TcpStream>,
+                    log_file: &mut Option<File>,
+                    outs: Vec<SessionOut>|
+     -> Result<(), ConnError> {
         for out in outs {
             if let SessionOut::Send(line) = out {
-                write_line(stream, &line, log).map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
+                write_line(stream, &line, log_file).map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
             }
         }
         Ok(())
     };
 
-    send_all(&mut stream, session.start())?;
+    send_all(&mut stream, &mut log_file, session.start())?;
     loop {
         // Wysyłka z kolejki UI (tylko po rejestracji i logowaniu, bez CRLF).
         while let Ok(line) = rx.try_recv() {
             if session.state() == SessionState::Ready {
-                write_line(&mut stream, &line, log).map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
+                write_line(&mut stream, &line, &mut log_file)
+                    .map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
             }
         }
 
         match stream.read(&mut chunk) {
             Ok(0) => return Err(ConnError::Lost(String::from("serwer zamknął połączenie"))),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                last_rx = Instant::now();
+                ping_sent = None;
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > MAX_LINE_BUF {
+                    return Err(ConnError::Lost(String::from("zbyt długa linia od serwera")));
+                }
+            }
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
             Err(e) => return Err(ConnError::Lost(format!("odczyt: {e}"))),
         }
@@ -189,13 +241,14 @@ fn run_connection(
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let raw: Vec<u8> = buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string();
-            log_line(log, "<<", &line);
+            log_line(&mut log_file, "<<", &line);
             let Some(msg) = parse_line(&line) else { continue };
             let outs = session.on_message(&msg, Instant::now());
             for out in outs {
                 match out {
                     SessionOut::Send(l) => {
-                        write_line(&mut stream, &l, log).map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
+                        write_line(&mut stream, &l, &mut log_file)
+                            .map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
                     }
                     SessionOut::Ready { nick } => {
                         ready = true;
@@ -204,7 +257,7 @@ fn run_connection(
                             return Err(ConnError::UiClosed);
                         }
                     }
-                    SessionOut::Joined | SessionOut::AuthFailed => {}
+                    SessionOut::AuthFailed => {}
                 }
             }
             if session.state() == SessionState::Failed {
@@ -220,9 +273,21 @@ fn run_connection(
             }
         }
 
-        for out in session.on_tick(Instant::now()) {
+        let now = Instant::now();
+        for out in session.on_tick(now) {
             if out == SessionOut::AuthFailed {
                 return Err(ConnError::AuthFailed);
+            }
+        }
+        if ready {
+            if let Some(sent) = ping_sent {
+                if now.duration_since(sent) >= PING_DEADLINE {
+                    return Err(ConnError::Lost(String::from("brak odpowiedzi na PING")));
+                }
+            } else if now.duration_since(last_rx) >= IDLE_PING {
+                write_line(&mut stream, "PING :poorterm", &mut log_file)
+                    .map_err(|e| ConnError::Lost(format!("zapis: {e}")))?;
+                ping_sent = Some(now);
             }
         }
     }

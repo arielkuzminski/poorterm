@@ -7,7 +7,7 @@ Ustalić, kiedy klient WWW odtwarza dźwięk powiadomienia (wzmianka mojego nick
 żeby poorterm mógł zrobić to samo (dzwonek terminala albo plik dźwiękowy).
 
 ## Fakty potwierdzone (z repo)
-- Mój nick znany jest po połączeniu: `NetEvent::Ready` ustawia `app.channel.my_nick` (`src/run.rs`). Nic innego go nie używa.
+- Mój nick znany jest po połączeniu: `NetEvent::Ready` ustawia `app.channel.my_nick` (`src/run.rs`). Od 2026-12-11 jest używany do wizualnego wyróżniania własnych wiadomości (podkreślony nick) i wiadomości skierowanych do użytkownika (`is_addressed_to`, `mentions_nick` w `src/ui/layout.rs`, tło `MENTION_BG` w `src/ui/chat_view.rs`), ale bez sygnału dźwiękowego.
 - Odpowiedź ma znacznik `reply=<msgid oryginału>` i `replymessage` z polami `id`, `user_id`, `user_name` (research 02). Odpowiedź na moją wiadomość można więc wykryć po `user_id` albo `user_name` autora oryginału.
 - Wiadomości mają znacznik `poorchat.net/user-id` (research 01), więc mój `user_id` można odczytać z własnego echa.
 - Lista CAP z research 07 nie zawiera niczego o powiadomieniach. `SETTINGS` (research 07) wymienia `hide_blocked_lines, blocked_words, show_emoticons, color_user_names`. Nie wiadomo, czy jest tam ustawienie dźwięku.

@@ -58,6 +58,9 @@ struct OpenBatch {
     lines: usize,
 }
 
+const MAX_OPEN_BATCHES: usize = 64;
+const MAX_BATCH_BYTES: usize = 16 * 1024;
+
 #[derive(Default)]
 pub struct Decoder {
     batches: HashMap<String, OpenBatch>,
@@ -115,14 +118,19 @@ impl Decoder {
             return vec![ServerEvent::Other(msg)];
         };
         if let Some(id) = reference.strip_prefix('+') {
-            if msg.params.get(1).map(String::as_str) == Some("multiline") {
+            if msg.params.get(1).map(String::as_str) == Some("multiline")
+                && self.batches.len() < MAX_OPEN_BATCHES
+            {
                 self.batches.insert(id.to_string(), OpenBatch { open: msg, text: String::new(), lines: 0 });
             }
             return Vec::new();
         }
         if let Some(id) = reference.strip_prefix('-') {
             return match self.batches.remove(id) {
-                Some(batch) => one(ServerEvent::Message(chat_line(&batch.open, batch.text, false))),
+                Some(batch) => {
+                    let target = batch.open.params.get(2).cloned().unwrap_or_default();
+                    one(ServerEvent::Message(chat_line(&batch.open, target, batch.text, false)))
+                }
                 None => Vec::new(),
             };
         }
@@ -134,15 +142,17 @@ impl Decoder {
         let text = msg.params.get(1).cloned().unwrap_or_default();
         if let Some(batch_id) = msg.tag("batch") {
             if let Some(batch) = self.batches.get_mut(batch_id) {
-                if msg.tag("multiline-concat").is_some() {
-                    batch.text.push_str(&text);
-                } else {
-                    if batch.lines > 0 {
-                        batch.text.push('\n');
+                if batch.text.len() + text.len() <= MAX_BATCH_BYTES {
+                    if msg.tag("multiline-concat").is_some() {
+                        batch.text.push_str(&text);
+                    } else {
+                        if batch.lines > 0 {
+                            batch.text.push('\n');
+                        }
+                        batch.text.push_str(&text);
                     }
-                    batch.text.push_str(&text);
+                    batch.lines += 1;
                 }
-                batch.lines += 1;
                 return Vec::new();
             }
             return Vec::new();
@@ -159,7 +169,7 @@ impl Decoder {
             };
         }
         if target.starts_with('#') {
-            return one(ServerEvent::Message(chat_line(&msg, text, is_notice)));
+            return one(ServerEvent::Message(chat_line(&msg, target.to_string(), text, is_notice)));
         }
         one(ServerEvent::Other(msg))
     }
@@ -169,9 +179,9 @@ fn one(ev: ServerEvent) -> Vec<ServerEvent> {
     vec![ev]
 }
 
-fn chat_line(msg: &RawMessage, text: String, is_notice: bool) -> ChatLine {
+fn chat_line(msg: &RawMessage, target: String, text: String, is_notice: bool) -> ChatLine {
     ChatLine {
-        target: msg.params.first().cloned().unwrap_or_default(),
+        target,
         msgid: msg.tag("msgid").map(str::to_string),
         label: msg.tag("label").map(str::to_string),
         nick: msg.nick().unwrap_or_default().to_string(),
@@ -285,6 +295,7 @@ mod tests {
         ]);
         assert_eq!(events.len(), 1);
         let ServerEvent::Message(line) = &events[0] else { panic!("{events:?}") };
+        assert_eq!(line.target, "#pancernik");
         assert_eq!(line.text, "linia pierwsza\nlinia druga, a dalej sklejona");
         assert_eq!(line.msgid.as_deref(), Some("m1"));
         assert_eq!(line.color, Some((255, 0, 0)));

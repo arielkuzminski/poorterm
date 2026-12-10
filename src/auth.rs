@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use serde_json::json;
 
 use crate::{
@@ -132,15 +132,11 @@ pub fn load_token() -> Result<SecretString, SecretError> {
     read_secret(&token_path()).map(SecretString::from)
 }
 
-/// Pomocnik dla wywołujących: wartość tokenu do nagłówka.
-pub fn token_value(token: &SecretString) -> &str {
-    token.expose_secret()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::net::test_support::FakeHttp;
+    use secrecy::ExposeSecret;
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("poorterm-auth-{}-{name}", std::process::id()))

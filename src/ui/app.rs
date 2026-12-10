@@ -5,12 +5,11 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::{
-    chat_view::{Scroll, scroll_by, visible_range},
+    chat_view::{Scroll, scroll_by, scroll_to_msg, visible_range},
     input::{Completer, LineEditor},
     layout::{LayoutCache, LayoutOpts, VisualRow},
 };
 use crate::{
-    event::AppEvent,
     model::{Channel, Message},
     poorchat::{decoder::ServerEvent, tags::AttachmentKind},
 };
@@ -29,6 +28,7 @@ pub enum Action {
     SendLine(String),
     Quit,
     OpenUrl(String),
+    OpenPlayer(String),
     LoadOlder,
     FetchFull { key: String, url: String },
     Redraw,
@@ -51,16 +51,40 @@ pub struct App {
     pub new_since_scroll: usize,
 }
 
-/// Adresy w tekście wiadomości (proste rozpoznanie `http(s)://`).
+/// Adresy w tekście wiadomości, osadzeniach i załącznikach (bez duplikatów).
 pub fn urls_of(m: &Message) -> Vec<String> {
-    let mut urls: Vec<String> = m
-        .text
-        .split_whitespace()
-        .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
-        .map(str::to_string)
-        .collect();
-    urls.extend(m.embeds.iter().map(|e| e.url.clone()));
+    let mut urls: Vec<String> = Vec::new();
+    let mut push_unique = |u: String| {
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+    };
+    for w in m.text.split_whitespace() {
+        if w.starts_with("https://") || w.starts_with("http://") {
+            push_unique(w.to_string());
+        }
+    }
+    for e in &m.embeds {
+        push_unique(e.url.clone());
+    }
+    for a in &m.attachments {
+        push_unique(a.url.clone());
+    }
     urls
+}
+
+/// Preferowany adres dla zewnętrznego odtwarzacza (wideo/audio, potem pierwszy link).
+pub fn media_url_of(m: &Message) -> Option<String> {
+    m.embeds
+        .iter()
+        .find_map(|e| e.video_url.clone().or_else(|| e.audio_url.clone()))
+        .or_else(|| {
+            m.attachments
+                .iter()
+                .find(|a| matches!(a.kind, AttachmentKind::Video | AttachmentKind::Audio))
+                .map(|a| a.url.clone())
+        })
+        .or_else(|| urls_of(m).into_iter().next())
 }
 
 /// Obrazek wiadomości (załącznik albo osadzenie), do podglądu.
@@ -94,7 +118,7 @@ impl App {
 
     /// Układ wierszy dla aktualnego stanu (przebudowa tylko po zmianach).
     pub fn rows(&mut self) -> &[VisualRow] {
-        self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts)
+        self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick)
     }
 
     /// Zdarzenie serwera; licznik „↓ N nowych” rośnie, gdy nie jesteśmy na dole.
@@ -126,6 +150,30 @@ impl App {
             .find(|m| m.id.as_deref() == Some(key) || m.label.as_deref() == Some(key))
     }
 
+    fn find_msg_mut(&mut self, key: &str) -> Option<&mut Message> {
+        self.channel
+            .timeline
+            .iter_mut()
+            .find(|m| m.id.as_deref() == Some(key) || m.label.as_deref() == Some(key))
+    }
+
+    fn ensure_selected_visible(&mut self, msg_id: &str) {
+        let height = self.view_height;
+        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
+        self.scroll = scroll_to_msg(&self.scroll, rows, msg_id, height);
+        if self.scroll == Scroll::Bottom {
+            self.new_since_scroll = 0;
+        }
+    }
+
+    /// Przewijanie (np. kółkiem myszy); nie działa w trybie pełnego podglądu.
+    pub fn on_scroll(&mut self, delta: i32) -> Vec<Action> {
+        if matches!(self.mode, Mode::Preview { .. }) {
+            return Vec::new();
+        }
+        self.scroll_page(delta)
+    }
+
     /// Pasek odpowiedzi: `↩ nick: tekst…`.
     pub fn reply_bar(&self) -> Option<String> {
         let key = self.reply_to.as_deref()?;
@@ -147,12 +195,17 @@ impl App {
 
     fn normal_key(&mut self, key: KeyEvent, now: Instant) -> Vec<Action> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             self.completer.reset();
         }
         match key.code {
             KeyCode::Char('c') if ctrl => return vec![Action::Quit],
             KeyCode::Char('w') if ctrl => self.editor.delete_word_back(),
+            KeyCode::Char('a') if ctrl => self.editor.home(),
+            KeyCode::Char('e') if ctrl => self.editor.end(),
+            KeyCode::Char('u') if ctrl => return self.scroll_page(-i32::from((self.view_height / 2).max(1))),
+            KeyCode::Char('d') if ctrl => return self.scroll_page(i32::from((self.view_height / 2).max(1))),
             KeyCode::Char(c) if !ctrl => {
                 self.editor.insert(c);
                 self.status.clear();
@@ -164,8 +217,9 @@ impl App {
             KeyCode::Right => self.editor.right(),
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
-            KeyCode::Up if ctrl || self.editor.is_empty() => {
+            KeyCode::Up if ctrl || alt || self.editor.is_empty() => {
                 if let Some(key) = self.message_keys().last().cloned() {
+                    self.ensure_selected_visible(&key);
                     self.mode = Mode::Select { msg_id: key };
                 }
             }
@@ -211,12 +265,12 @@ impl App {
             None => None,
         };
         match self.channel.compose(&text, reply_id.as_deref(), now) {
-            Some(line) => {
+            Some(lines) => {
                 self.editor.take();
                 self.reply_to = None;
                 self.scroll = Scroll::Bottom;
                 self.new_since_scroll = 0;
-                vec![Action::SendLine(line)]
+                lines.into_iter().map(Action::SendLine).collect()
             }
             None => {
                 self.status = String::from("za szybko — poczekaj chwilę");
@@ -227,7 +281,7 @@ impl App {
 
     fn scroll_page(&mut self, delta: i32) -> Vec<Action> {
         let height = self.view_height;
-        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts);
+        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
         let range = visible_range(&self.scroll, rows, height);
         let at_top = range.start == 0 && delta < 0;
         self.scroll = scroll_by(&self.scroll, rows, delta, height);
@@ -245,15 +299,19 @@ impl App {
         let pos = keys.iter().position(|k| k == msg_id);
         match key.code {
             KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 if let Some(p) = pos.filter(|p| *p > 0) {
-                    self.mode = Mode::Select { msg_id: keys[p - 1].clone() };
+                    let next = keys[p - 1].clone();
+                    self.ensure_selected_visible(&next);
+                    self.mode = Mode::Select { msg_id: next };
                 }
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if let Some(p) = pos {
                     if p + 1 < keys.len() {
-                        self.mode = Mode::Select { msg_id: keys[p + 1].clone() };
+                        let next = keys[p + 1].clone();
+                        self.ensure_selected_visible(&next);
+                        self.mode = Mode::Select { msg_id: next };
                     } else {
                         self.mode = Mode::Normal;
                     }
@@ -262,6 +320,12 @@ impl App {
             KeyCode::Char('r') => {
                 self.reply_to = Some(msg_id.to_string());
                 self.mode = Mode::Normal;
+            }
+            KeyCode::Char('s') => {
+                if let Some(m) = self.find_msg_mut(msg_id) {
+                    m.spoiler_revealed = !m.spoiler_revealed;
+                    m.touch();
+                }
             }
             KeyCode::Enter | KeyCode::Char('v') => {
                 let Some(m) = self.find_msg(msg_id).cloned() else {
@@ -289,6 +353,12 @@ impl App {
                     return vec![Action::OpenUrl(url.clone())];
                 }
             }
+            KeyCode::Char('p') => {
+                self.mode = Mode::Normal;
+                if let Some(m) = self.find_msg(msg_id) && let Some(url) = media_url_of(m) {
+                    return vec![Action::OpenPlayer(url)];
+                }
+            }
             KeyCode::Char(d @ '1'..='9') => {
                 self.mode = Mode::Normal;
                 let index = d as usize - '1' as usize;
@@ -311,14 +381,11 @@ impl App {
                 Some(url) => vec![Action::OpenUrl(url)],
                 None => Vec::new(),
             },
+            KeyCode::Char('p') => match open_url {
+                Some(url) => vec![Action::OpenPlayer(url)],
+                None => Vec::new(),
+            },
             _ => Vec::new(),
-        }
-    }
-
-    /// Obsługa zdarzeń z wątków (wejście, sieć, dane) w jednym miejscu dla pętli.
-    pub fn handle_app_event_status(&mut self, ev: &AppEvent) {
-        if let AppEvent::Net(crate::event::NetEvent::Disconnected { reason, retry_in }) = ev {
-            self.connection = format!("rozłączono ({reason}), ponawiam za {}s", retry_in.as_secs());
         }
     }
 
@@ -481,5 +548,21 @@ mod tests {
         typing(&mut app, "/quit", t0);
         assert_eq!(app.on_key(key(KeyCode::Enter), t0, 20), vec![Action::Quit]);
         let _ = EmoteSet::new();
+    }
+
+    #[test]
+    fn select_scrolls_and_toggles_spoiler() {
+        let lines: Vec<String> = (0..10).map(|i| format!("@msgid=m{i} :n!u@h PRIVMSG #pancernik :t{i}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut app = app_with(&refs);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 3);
+        for _ in 0..8 {
+            app.on_key(key(KeyCode::Char('k')), t0, 3);
+        }
+        assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }));
+        app.on_key(key(KeyCode::Char('s')), t0, 3);
+        assert!(app.channel.timeline.get("m1").unwrap().spoiler_revealed);
     }
 }

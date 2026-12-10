@@ -45,7 +45,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, images: &mut ImageStore, preview: 
         _ => None,
     };
     let scroll = app.scroll.clone();
-    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts);
+    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
     ChatView { rows, scroll: &scroll, images, selected: selected.as_deref() }.render(chat, frame.buffer_mut());
 
     frame.render_widget(
@@ -58,8 +58,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, images: &mut ImageStore, preview: 
         idx += 1;
     }
     let input = parts[idx];
-    let text = app.editor.text();
-    frame.render_widget(Paragraph::new(format!("› {text}")), input);
-    let cursor_x = input.x + 2 + app.editor.cursor_col();
+    let avail = input.width.saturating_sub(2);
+    let (visible, cursor_rel) = app.editor.visible_slice(avail);
+    frame.render_widget(Paragraph::new(format!("› {visible}")), input);
+    let cursor_x = input.x + 2 + cursor_rel;
     frame.set_cursor_position((cursor_x.min(input.x + input.width.saturating_sub(1)), input.y));
 }

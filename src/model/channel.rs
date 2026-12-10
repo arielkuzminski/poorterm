@@ -11,7 +11,7 @@ use std::{
 use chrono::Utc;
 
 use super::{
-    message::{Message, MessageState, ReplyRef, rank_from_prefix},
+    message::{Badges, Message, MessageState, ReplyRef, rank_from_prefix},
     outbox::{ECHO_TIMEOUT, Outbox},
     timeline::Timeline,
 };
@@ -19,12 +19,14 @@ use crate::{
     emotes::EmoteSet,
     poorchat::{
         decoder::{ChatLine, ServerEvent},
-        tags::{Attachment, Embed},
+        tags::{Attachment, Embed, msgid_time},
     },
 };
 
 /// Limit długości wysyłanej wiadomości w bajtach (research 01: `multiline` max 4096).
 pub const MAX_SEND_BYTES: usize = 4096;
+/// Bezpieczny limit pojedynczej linii `PRIVMSG` przed przejściem na `BATCH multiline`.
+const SINGLE_LINE_MAX: usize = 400;
 /// Jak długo czekamy na pozostałe dane (embed, załącznik) dla wiadomości, której jeszcze nie ma.
 const ORPHAN_TTL: Duration = Duration::from_secs(10);
 
@@ -129,14 +131,24 @@ impl Channel {
     }
 
     fn on_message(&mut self, line: &ChatLine, now: Instant) {
-        // Echo własnej wiadomości: zamienia oczekującą pozycję w potwierdzoną.
+        let msg_time = line.msgid.as_deref().and_then(msgid_time).unwrap_or_else(Utc::now);
+        let rank = self.users.get(&line.nick).and_then(|u| rank_from_prefix(&u.modes));
+        // Echo własnej wiadomości: zamienia oczekującą pozycję w potwierdzoną, zachowując metadane z serwera.
         if let Some(label) = &line.label {
             self.outbox.confirm(label);
             if let Some(m) = self.timeline.by_label_mut(label) {
                 m.id = line.msgid.clone();
                 m.state = MessageState::Confirmed;
+                m.time = msg_time;
                 m.nick = line.nick.clone();
+                m.color = line.color;
+                m.badges = Badges::from_tags(line.subscription.as_ref(), line.gifter.as_ref());
+                m.badges.rank = rank;
+                if !line.attachments.is_empty() {
+                    m.attachments = line.attachments.clone();
+                }
                 m.text = line.text.clone();
+                take_orphans(&mut self.orphans, m);
                 m.touch();
                 return;
             }
@@ -147,27 +159,13 @@ impl Channel {
         if let Some(id) = &line.msgid && self.timeline.get(id).is_some() {
             return;
         }
-        let mut msg = Message::from_chat_line(line, Utc::now());
-        msg.badges.rank = self.users.get(&line.nick).and_then(|u| rank_from_prefix(&u.modes));
+        let mut msg = Message::from_chat_line(line, msg_time);
+        msg.badges.rank = rank;
         if let Some(info) = self.users.get_mut(&line.nick) {
             info.last_active = Some(now);
         }
-        self.attach_orphans(&mut msg);
+        take_orphans(&mut self.orphans, &mut msg);
         self.timeline.push(msg);
-    }
-
-    fn attach_orphans(&mut self, msg: &mut Message) {
-        let Some(id) = msg.id.clone() else { return };
-        let mut keep = Vec::with_capacity(self.orphans.len());
-        for (t, o) in self.orphans.drain(..) {
-            match o {
-                Orphan::Embed { msgid, embed } if msgid == id => msg.embeds.push(embed),
-                Orphan::Attachment { msgid, attachment } if msgid == id => msg.attachments.push(attachment),
-                other => keep.push((t, other)),
-            }
-        }
-        self.orphans = keep;
-        msg.touch();
     }
 
     fn clear_message(&mut self, msgid: &str) {
@@ -206,9 +204,10 @@ impl Channel {
         }
     }
 
-    /// Wysyła tekst przez kolejkę: dodaje pozycję `Pending` i zwraca linię IRC.
+    /// Wysyła tekst przez kolejkę: dodaje pozycję `Pending` i zwraca linie IRC
+    /// (jedna linia `PRIVMSG` dla krótkich, `BATCH multiline` dla dłuższych niż `SINGLE_LINE_MAX`).
     /// `None`, gdy nie wolno jeszcze wysłać (odstęp) albo tekst jest pusty.
-    pub fn compose(&mut self, text: &str, reply_to: Option<&str>, now: Instant) -> Option<String> {
+    pub fn compose(&mut self, text: &str, reply_to: Option<&str>, now: Instant) -> Option<Vec<String>> {
         if !self.outbox.can_send(now) {
             return None;
         }
@@ -227,7 +226,21 @@ impl Channel {
             deleted: false,
         });
         let reply_tag = reply_to.map(|id| format!(";+reply={id}")).unwrap_or_default();
-        let line = format!("@label={label}{reply_tag} PRIVMSG {} :{body}", self.name);
+        let lines = if body.len() <= SINGLE_LINE_MAX {
+            vec![format!("@label={label}{reply_tag} PRIVMSG {} :{body}", self.name)]
+        } else {
+            let mut batch = Vec::new();
+            batch.push(format!("@label={label}{reply_tag} BATCH +{label} multiline {}", self.name));
+            for (idx, part) in chunk_utf8(&body, SINGLE_LINE_MAX).into_iter().enumerate() {
+                if idx == 0 {
+                    batch.push(format!("@batch={label} PRIVMSG {} :{part}", self.name));
+                } else {
+                    batch.push(format!("@batch={label};multiline-concat PRIVMSG {} :{part}", self.name));
+                }
+            }
+            batch.push(format!("BATCH -{label}"));
+            batch
+        };
 
         let mut msg = Message::from_chat_line(
             &ChatLine {
@@ -250,7 +263,7 @@ impl Channel {
         msg.reply = reply;
         msg.state = MessageState::Pending { sent: now };
         self.timeline.push(msg);
-        Some(line)
+        Some(lines)
     }
 
     /// Upływ czasu: oczekujące bez echa → `Failed`, stare sieroty usuwane.
@@ -277,6 +290,39 @@ impl Channel {
     pub fn orphan_count(&self) -> usize {
         self.orphans.len()
     }
+}
+
+fn take_orphans(orphans: &mut Vec<(Instant, Orphan)>, msg: &mut Message) {
+    let Some(id) = msg.id.clone() else { return };
+    let mut keep = Vec::with_capacity(orphans.len());
+    for (t, o) in orphans.drain(..) {
+        match o {
+            Orphan::Embed { msgid, embed } if msgid == id => msg.embeds.push(embed),
+            Orphan::Attachment { msgid, attachment } if msgid == id => msg.attachments.push(attachment),
+            other => keep.push((t, other)),
+        }
+    }
+    *orphans = keep;
+    msg.touch();
+}
+
+/// Dzieli tekst UTF-8 na kawałki o długości ≤ `max` bajtów na granicy znaków.
+fn chunk_utf8(s: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while !rest.is_empty() {
+        if rest.len() <= max {
+            out.push(rest);
+            break;
+        }
+        let mut end = max;
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
 }
 
 /// Przycina do `max` bajtów na granicy znaku.
@@ -325,6 +371,7 @@ mod tests {
             image: None,
             player_url: None,
             video_url: None,
+            audio_url: None,
             quoted: None,
         }
     }
@@ -336,19 +383,31 @@ mod tests {
     }
 
     #[test]
-    fn echo_with_label_confirms_pending() {
+    fn echo_with_label_confirms_pending_with_metadata_and_orphans() {
         let mut c = chan();
         let t0 = Instant::now();
+        c.apply(&ServerEvent::Names { channel: "#pancernik".into(), entries: vec![("Wotan91".into(), "@".into())] }, t0);
         let out = c.compose("hej", None, t0).unwrap();
-        let label = out.split(' ').next().unwrap().trim_start_matches("@label=").to_string();
+        assert_eq!(out.len(), 1);
+        let label = out[0].split(' ').next().unwrap().trim_start_matches("@label=").to_string();
         assert_eq!(c.timeline.len(), 1);
-        let mut echo = line("m-echo", "Wotan91", "hej");
+        // Embed przyszedł przed echem.
+        c.apply(&ServerEvent::Embed { channel: "#pancernik".into(), msgid: "9a3c1759-f0e6-11f1-8aa0-6df85ec12e95".into(), embed: embed() }, t0);
+        let mut echo = line("9a3c1759-f0e6-11f1-8aa0-6df85ec12e95", "Wotan91", "hej");
         echo.label = Some(label);
+        echo.color = Some((0xA8, 0x13, 0xFF));
+        echo.subscription = Some(crate::poorchat::tags::Subscription { months: 12, badge: Some(3) });
         c.apply(&ServerEvent::Message(echo), t0);
         assert_eq!(c.timeline.len(), 1);
         let m = c.timeline.iter().next().unwrap();
         assert_eq!(m.state, MessageState::Confirmed);
-        assert_eq!(m.id.as_deref(), Some("m-echo"));
+        assert_eq!(m.color, Some((0xA8, 0x13, 0xFF)));
+        assert_eq!(m.badges.rank, Some('o'));
+        assert_eq!(m.badges.sub_months, Some(12));
+        assert_eq!(m.embeds.len(), 1);
+        assert_eq!(c.orphan_count(), 0);
+        // Czas z UUIDv1 `msgid_time`, nie z lokalnego zegara.
+        assert_eq!(m.time.format("%Y-%m-%d").to_string(), "2026-12-05");
     }
 
     #[test]
@@ -436,15 +495,19 @@ mod tests {
     }
 
     #[test]
-    fn compose_escapes_nothing_and_rejects_newlines() {
+    fn compose_escapes_nothing_and_uses_batch_for_long() {
         let mut c = chan();
         let t0 = Instant::now();
         let out = c.compose("pierwsza\nDruga", None, t0).unwrap();
-        assert!(out.ends_with(":pierwsza Druga"), "{out}");
+        assert_eq!(out.len(), 1);
+        assert!(out[0].ends_with(":pierwsza Druga"), "{out:?}");
         assert!(c.compose("   ", None, t0 + Duration::from_secs(1)).is_none());
         let long = "ż".repeat(5000);
         let out = c.compose(&long, None, t0 + Duration::from_secs(2)).unwrap();
-        assert!(out.len() <= MAX_SEND_BYTES + 100);
+        assert!(out.len() > 3, "długa wiadomość powinna iść jako BATCH multiline: {out:?}");
+        assert!(out[0].contains("BATCH +") && out[0].contains("multiline #pancernik"));
+        assert!(out.last().unwrap().starts_with("BATCH -"));
+        assert!(out[1..out.len() - 1].iter().all(|l| l.len() <= 512));
     }
 
     #[test]

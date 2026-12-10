@@ -13,8 +13,10 @@ use ratatui_image::{Resize, picker::Picker, protocol::Protocol};
 /// Rozmiar komórki terminala w pikselach `(szerokość, wysokość)`.
 pub type FontSize = (u16, u16);
 
-/// Maksymalna liczba klatek przeglądanych przy szukaniu widocznej klatki APNG.
+/// Maksymalna liczba klatek przeglądanych przy szukaniu widocznej klatki animacji.
 const MAX_FRAMES: usize = 120;
+const MAX_DIM: u32 = 4096;
+const MAX_ALLOC: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum MediaError {
@@ -35,9 +37,9 @@ impl std::fmt::Display for MediaError {
 
 fn limits() -> Limits {
     let mut l = Limits::default();
-    l.max_image_width = Some(4096);
-    l.max_image_height = Some(4096);
-    l.max_alloc = Some(64 * 1024 * 1024);
+    l.max_image_width = Some(MAX_DIM);
+    l.max_image_height = Some(MAX_DIM);
+    l.max_alloc = Some(MAX_ALLOC);
     l
 }
 
@@ -48,17 +50,48 @@ fn map_err(e: image::ImageError) -> MediaError {
     }
 }
 
-/// Dekoduje obrazek. APNG → klatka z widoczną treścią, GIF/WebP/JPEG → pierwsza klatka.
+/// Wstępna weryfikacja wymiarów z nagłówka przed dekodowaniem (chroni też ścieżki animacji).
+fn check_dimensions(bytes: &[u8]) -> Result<ImageFormat, MediaError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| MediaError::Decode(e.to_string()))?;
+    let format = reader
+        .format()
+        .ok_or_else(|| MediaError::Decode(String::from("nieznany format obrazka")))?;
+    reader.limits(limits());
+    let (w, h) = reader.into_dimensions().map_err(map_err)?;
+    if w == 0 || h == 0 {
+        return Err(MediaError::Empty);
+    }
+    if w > MAX_DIM || h > MAX_DIM || u64::from(w) * u64::from(h) * 4 > MAX_ALLOC {
+        return Err(MediaError::TooLarge);
+    }
+    Ok(format)
+}
+
+/// Dekoduje obrazek. APNG/GIF/animowany WebP → pierwsza klatka z widoczną treścią; inne → zwykły obraz.
 pub fn decode_representative(bytes: &[u8]) -> Result<RgbaImage, MediaError> {
     if bytes.is_empty() {
         return Err(MediaError::Empty);
     }
-    let format = image::guess_format(bytes).map_err(map_err)?;
-    if format == ImageFormat::Png {
-        // Zwykły PNG też przechodzi przez dekoder APNG; gdy ten odmówi, idziemy zwykłą ścieżką.
-        if let Ok(Some(img)) = decode_apng_frame(bytes) {
-            return Ok(img);
+    let format = check_dimensions(bytes)?;
+    match format {
+        ImageFormat::Png => {
+            if let Ok(Some(img)) = decode_apng_frame(bytes) {
+                return Ok(img);
+            }
         }
+        ImageFormat::Gif => {
+            if let Ok(Some(img)) = decode_gif_frame(bytes) {
+                return Ok(img);
+            }
+        }
+        ImageFormat::WebP => {
+            if let Ok(Some(img)) = decode_webp_frame(bytes) {
+                return Ok(img);
+            }
+        }
+        _ => {}
     }
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -68,29 +101,60 @@ pub fn decode_representative(bytes: &[u8]) -> Result<RgbaImage, MediaError> {
     Ok(img.to_rgba8())
 }
 
-/// Klatki APNG (lub jedna klatka zwykłego PNG); wybór przez `pick_frame`.
+/// Wybiera pierwszą klatkę z ≥ 5% nieprzezroczystych pikseli strumieniowo (bez trzymania wszystkich w RAM).
+fn pick_frame_stream(
+    frames: impl IntoIterator<Item = Result<image::Frame, image::ImageError>>,
+) -> Result<Option<RgbaImage>, MediaError> {
+    let mut best: Option<(usize, RgbaImage)> = None;
+    for frame in frames.into_iter().take(MAX_FRAMES) {
+        let img = frame.map_err(map_err)?.into_buffer();
+        let (count, percent) = visible_stats(&img);
+        if percent >= 5 {
+            return Ok(Some(img));
+        }
+        if best.as_ref().is_none_or(|(c, _)| count > *c) {
+            best = Some((count, img));
+        }
+    }
+    Ok(best.map(|(_, img)| img))
+}
+
+/// Klatki APNG (lub jedna klatka zwykłego PNG) z limitami i wyborem strumieniowym.
 fn decode_apng_frame(bytes: &[u8]) -> Result<Option<RgbaImage>, MediaError> {
     use image::{AnimationDecoder, codecs::png::PngDecoder};
-    let decoder = PngDecoder::new(Cursor::new(bytes)).map_err(map_err)?;
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits()).map_err(map_err)?;
     let apng = decoder.apng().map_err(map_err)?;
-    let mut frames = Vec::new();
-    for frame in apng.into_frames().take(MAX_FRAMES) {
-        let frame = frame.map_err(map_err)?;
-        frames.push(frame.into_buffer());
+    pick_frame_stream(apng.into_frames())
+}
+
+/// Klatki GIF z wyborem pierwszej widocznej klatki strumieniowo.
+fn decode_gif_frame(bytes: &[u8]) -> Result<Option<RgbaImage>, MediaError> {
+    use image::{AnimationDecoder, codecs::gif::GifDecoder};
+    let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(map_err)?;
+    pick_frame_stream(decoder.into_frames())
+}
+
+/// Klatki animowanego WebP z wyborem pierwszej widocznej klatki strumieniowo.
+fn decode_webp_frame(bytes: &[u8]) -> Result<Option<RgbaImage>, MediaError> {
+    use image::{AnimationDecoder, codecs::webp::WebPDecoder};
+    let decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(map_err)?;
+    if !decoder.has_animation() {
+        return Ok(None);
     }
-    Ok(pick_frame(frames))
+    pick_frame_stream(decoder.into_frames())
+}
+
+fn visible_stats(img: &RgbaImage) -> (usize, usize) {
+    let total = img.pixels().len().max(1);
+    let count = img.pixels().filter(|p| p[3] > 0).count();
+    (count, count * 100 / total)
 }
 
 /// Pierwsza klatka z ≥ 5% nieprzezroczystych pikseli; inaczej klatka z ich największą liczbą.
 pub fn pick_frame(frames: Vec<RgbaImage>) -> Option<RgbaImage> {
-    let visible = |img: &RgbaImage| {
-        let total = img.pixels().len().max(1);
-        let count = img.pixels().filter(|p| p[3] > 0).count();
-        (count, count * 100 / total)
-    };
     let mut best: Option<(usize, RgbaImage)> = None;
     for img in frames {
-        let (count, percent) = visible(&img);
+        let (count, percent) = visible_stats(&img);
         if percent >= 5 {
             return Some(img);
         }
@@ -101,10 +165,11 @@ pub fn pick_frame(frames: Vec<RgbaImage>) -> Option<RgbaImage> {
     best.map(|(_, img)| img)
 }
 
-/// Płótno emotki: `2·font.0` × `min(18, font.1-2)` px, obrazek wyśrodkowany, tło przezroczyste.
+/// Płótno emotki: `2·font.0` × `(font.1 - 2)` px (skaluje się poprawnie na Retina/HiDPI),
+/// obrazek wyśrodkowany, tło przezroczyste.
 pub fn emote_canvas(img: &RgbaImage, font: FontSize) -> RgbaImage {
-    let canvas_w = u32::from(font.0) * 2;
-    let canvas_h = u32::from(font.1.saturating_sub(2)).clamp(1, 18);
+    let canvas_w = u32::from(font.0.max(1)) * 2;
+    let canvas_h = u32::from(font.1.saturating_sub(2)).max(1);
     let scale = (f64::from(canvas_h) / f64::from(img.height().max(1)))
         .min(f64::from(canvas_w) / f64::from(img.width().max(1)));
     let w = ((f64::from(img.width()) * scale).round() as u32).clamp(1, canvas_w);
@@ -275,6 +340,44 @@ mod tests {
     fn emote_canvas_size() {
         let canvas = emote_canvas(&solid(56, 56, 255), (10, 20));
         assert_eq!((canvas.width(), canvas.height()), (20, 18));
+        // Retina / HiDPI: nie przycina wysokości do 18 px.
+        let hidpi = emote_canvas(&solid(56, 56, 255), (20, 40));
+        assert_eq!((hidpi.width(), hidpi.height()), (40, 38));
+    }
+
+    #[test]
+    fn valid_oversized_png_is_rejected_by_limits() {
+        // Prawdziwy, poprawny PNG 4200×2 (przekracza MAX_DIM = 4096) — wcześniej omijał limity w APNG.
+        let mut buf = Vec::new();
+        DynamicImage::ImageRgba8(solid(4200, 2, 255))
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .unwrap();
+        assert!(matches!(decode_representative(&buf), Err(MediaError::TooLarge)));
+    }
+
+    #[test]
+    fn animated_gif_with_empty_first_frame_picks_visible() {
+        use image::{Frame, codecs::gif::GifEncoder};
+        let mut buf = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut buf);
+            enc.encode_frame(Frame::new(solid(4, 4, 0))).unwrap();
+            enc.encode_frame(Frame::new(solid(4, 4, 255))).unwrap();
+        }
+        let img = decode_representative(&buf).unwrap();
+        assert!(img.pixels().any(|p| p[3] > 0));
+    }
+
+    #[test]
+    fn bmp_ico_tiff_decode() {
+        for fmt in [ImageFormat::Bmp, ImageFormat::Ico, ImageFormat::Tiff] {
+            let mut buf = Vec::new();
+            DynamicImage::ImageRgba8(solid(4, 4, 255))
+                .write_to(&mut Cursor::new(&mut buf), fmt)
+                .unwrap();
+            let img = decode_representative(&buf).unwrap();
+            assert_eq!((img.width(), img.height()), (4, 4), "{fmt:?}");
+        }
     }
 
     #[test]

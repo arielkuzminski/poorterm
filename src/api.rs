@@ -6,12 +6,9 @@ use serde_json::Value;
 use crate::{
     auth::API,
     net::{Http, NetError, cache::DiskCache, get_with_etag},
-    poorchat::{
-        decoder::ChatLine,
-        tags::{
-            Attachment, EmoteDef, Embed, Gifter, ReplyMeta, Rgb, Subscription, parse_attachment_value,
-            parse_color, parse_embed_value, parse_gifter, parse_subscription,
-        },
+    poorchat::tags::{
+        Attachment, EmoteDef, Embed, Gifter, ReplyMeta, Rgb, Subscription, parse_attachment_value,
+        parse_color, parse_embed_value, parse_gifter, parse_subscription,
     },
 };
 
@@ -167,29 +164,15 @@ pub fn channel_emotes(http: &dyn Http, cache: &DiskCache, channel_id: u64) -> Re
     Ok(parse_emotes(&parse_json(&body)?))
 }
 
-/// Adres obrazka emotki (skala 1x = 28 px, wystarcza do 18 px).
-pub fn emote_url(file: &str) -> String {
-    format!("https://static.poorchat.net/emoticons/{file}/1x")
+/// Adres obrazka emotki: `/2x` (56 px) dla ekranów Retina/HiDPI (`cell_height > 28`), inaczej `/1x`.
+pub fn emote_url_for_height(file: &str, cell_height: u16) -> String {
+    let scale = if cell_height > 28 { "2x" } else { "1x" };
+    format!("https://static.poorchat.net/emoticons/{file}/{scale}")
 }
 
-/// Zamienia wiadomość z IRC na element historii (przy scalaniu REST + IRC).
-pub fn history_from_chat_line(line: &ChatLine, now: DateTime<Utc>) -> HistoryItem {
-    HistoryItem {
-        id: line.msgid.clone().unwrap_or_default(),
-        is_notice: line.is_notice,
-        text: line.text.clone(),
-        nick: Some(line.nick.clone()),
-        user_id: line.user_id,
-        color: line.color,
-        user_status: String::new(),
-        created_at: now,
-        reply_to: line.reply_to.clone(),
-        reply: line.reply.clone(),
-        subscription: line.subscription.clone(),
-        gifter: line.gifter.clone(),
-        attachments: line.attachments.clone(),
-        embeds: Vec::new(),
-    }
+/// Adres obrazka emotki w domyślnej skali 1x.
+pub fn emote_url(file: &str) -> String {
+    emote_url_for_height(file, 20)
 }
 
 #[cfg(test)]
@@ -260,5 +243,6 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "Kappa");
         assert_eq!(emote_url("Kappa.png"), "https://static.poorchat.net/emoticons/Kappa.png/1x");
+        assert_eq!(emote_url_for_height("Kappa.png", 40), "https://static.poorchat.net/emoticons/Kappa.png/2x");
     }
 }

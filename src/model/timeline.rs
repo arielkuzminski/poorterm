@@ -47,20 +47,26 @@ impl Timeline {
         self.trim();
     }
 
-    /// Dokłada starsze wiadomości na początek. Zwraca liczbę faktycznie dodanych.
+    /// Dokłada starsze wiadomości na początek bez usuwania najnowszych na końcu.
+    /// Zwraca liczbę faktycznie dodanych.
     pub fn prepend_older(&mut self, items: Vec<Message>) -> usize {
+        let room = TIMELINE_CAP.saturating_sub(self.items.len());
+        if room == 0 {
+            return 0;
+        }
         let mut fresh: Vec<Message> = items
             .into_iter()
             .filter(|m| !m.id.as_deref().is_some_and(|id| self.contains_id(id)))
             .collect();
         fresh.sort_by_key(|m| m.time);
+        // Jeśli przekracza wolne miejsce, zachowujemy najnowsze z paczki starszych (styka się z górą).
+        if fresh.len() > room {
+            let drop_count = fresh.len() - room;
+            fresh.drain(..drop_count);
+        }
         let added = fresh.len();
         for m in fresh.into_iter().rev() {
             self.items.push_front(m);
-        }
-        // Przy dokładaniu odcinamy najnowsze, żeby nie gubić kotwicy przewijania z góry.
-        while self.items.len() > TIMELINE_CAP {
-            self.items.pop_back();
         }
         added
     }
@@ -166,6 +172,17 @@ mod tests {
         let added = t.prepend_older(vec![msg("a", 10), msg("b", 20)]);
         assert_eq!(added, 1);
         assert_eq!(t.oldest_id(), Some("a"));
+    }
+
+    #[test]
+    fn prepend_older_at_cap_preserves_newest() {
+        let mut t = Timeline::new();
+        for i in 0..TIMELINE_CAP {
+            t.push(msg(&format!("m{i}"), i as i64 + 100));
+        }
+        assert_eq!(t.prepend_older(vec![msg("old", 1)]), 0);
+        assert_eq!(t.len(), TIMELINE_CAP);
+        assert_eq!(t.iter().last().and_then(|m| m.id.as_deref()), Some("m1999"));
     }
 
     #[test]

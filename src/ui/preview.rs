@@ -23,7 +23,7 @@ pub fn render_preview(area: Rect, buf: &mut Buffer, image: Option<&Protocol>, ti
         }
     }
     if inner.height > 1 {
-        let hint = "Esc zamyka · o otwiera w przeglądarce";
+        let hint = "Esc zamyka · o przeglądarka · p odtwarzacz";
         buf.set_stringn(
             inner.x,
             inner.y + inner.height - 1,

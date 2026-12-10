@@ -67,11 +67,6 @@ impl LineEditor {
         self.chars.iter().collect()
     }
 
-    pub fn set_text(&mut self, text: &str) {
-        self.chars = text.chars().collect();
-        self.cursor = self.chars.len();
-    }
-
     pub fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }
@@ -82,6 +77,37 @@ impl LineEditor {
             .iter()
             .map(|c| UnicodeWidthChar::width(*c).unwrap_or(0) as u16)
             .sum()
+    }
+
+    /// Zwraca fragment tekstu mieszczący się w `max_cols` z przewijaniem poziomym wokół kursora
+    /// oraz pozycję kolumny kursora względem początku tego wycinka.
+    pub fn visible_slice(&self, max_cols: u16) -> (String, u16) {
+        let max_cols = usize::from(max_cols.max(1));
+        let widths: Vec<usize> = self
+            .chars
+            .iter()
+            .map(|c| UnicodeWidthChar::width(*c).unwrap_or(0))
+            .collect();
+        let cursor_w: usize = widths[..self.cursor].iter().sum();
+        // Zostawiamy co najmniej 1 kolumnę na kursor za ostatnim znakiem.
+        let mut start = 0;
+        let mut skipped_w = 0;
+        let limit = max_cols.saturating_sub(1);
+        while start < self.cursor && cursor_w - skipped_w > limit {
+            skipped_w += widths[start];
+            start += 1;
+        }
+        let mut out = String::new();
+        let mut used = 0;
+        for (&ch, &w) in self.chars[start..].iter().zip(&widths[start..]) {
+            if used + w > max_cols {
+                break;
+            }
+            out.push(ch);
+            used += w;
+        }
+        let rel_cursor = (cursor_w - skipped_w).min(limit) as u16;
+        (out, rel_cursor)
     }
 
     fn cursor(&self) -> usize {
@@ -238,5 +264,17 @@ mod tests {
         assert!(ed.is_empty());
         ed.insert('y');
         assert_eq!(ed.text(), "y");
+    }
+
+    #[test]
+    fn visible_slice_scrolls_horizontally_around_cursor() {
+        let mut ed = typed("abcdefghij");
+        let (vis, col) = ed.visible_slice(5);
+        assert_eq!(vis, "ghij");
+        assert_eq!(col, 4);
+        ed.home();
+        let (vis, col) = ed.visible_slice(5);
+        assert_eq!(vis, "abcde");
+        assert_eq!(col, 0);
     }
 }

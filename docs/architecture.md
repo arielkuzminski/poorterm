@@ -1,38 +1,34 @@
-# Architektura (szkic)
+# Architektura
 
-> Szkic do weryfikacji po researchu. Wybór języka i bibliotek: [ADR-0002](adr/0002-language-and-tui-stack.md).
+Przegląd warstw zaimplementowanego klienta (`src/`). Wybór języka i bibliotek: [ADR-0002](adr/0002-language-and-tui-stack.md).
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ UI (TUI)        lista kanałów · okno czatu · pole wpisywania │
-├──────────────────────────────────────────────────────────────┤
-│ Renderer        tekst · Sixel · półbloki Unicode (fallback)  │
-├──────────────────────────────────────────────────────────────┤
-│ Model kanału    wiadomości, odpowiedzi, użytkownicy, ankiety │
-├──────────────────────────────────────────────────────────────┤
-│ Zasoby          emotki · miniatury · pamięć podręczna (LRU)  │
-├──────────────────────────────────────────────────────────────┤
-│ Rozszerzenia    parser znaczników poorchat.net/* i reply     │
-├──────────────────────────────────────────────────────────────┤
-│ Połączenie IRC  TLS, CAP, LOGIN, ponowne łączenie            │
-└──────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│ UI (TUI)        okno czatu · podgląd · pasek stanu · pole wpisywania │
+├──────────────────────────────────────────────────────────────────────┤
+│ Układ i render  LayoutCache · Kitty · iTerm2 · Sixel · półbloki      │
+├──────────────────────────────────────────────────────────────────────┤
+│ Model kanału    oś czasu (2000) · odpowiedzi · odznaki · outbox      │
+├──────────────────────────────────────────────────────────────────────┤
+│ Zasoby (Pool)   HTTP (ureq) · cache dyskowy (100 MiB) · decode+LRU   │
+├──────────────────────────────────────────────────────────────────────┤
+│ Rozszerzenia    parser poorchat.net/* · BATCH multiline · reply      │
+├──────────────────────────────────────────────────────────────────────┤
+│ Połączenie IRC  TLS (rustls) · CAP · AUTHORIZATION/LOGIN · keepalive │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Warstwy
-- **Połączenie IRC:** TLS do `irc.poorchat.net:6697`, negocjacja CAP, logowanie
-  `PRIVMSG Poorchat :LOGIN`, ponowne łączenie z wykładniczym opóźnieniem. Szczegóły: research 01, 09.
-- **Rozszerzenia Poorchata:** zamiana surowych znaczników (`reply`, `replymessage`,
-  `poorchat.net/*`) na typy domenowe. Jedyne miejsce, które zna format serwera.
-- **Model kanału:** bufor wiadomości z limitem, indeks po `msgid` (dla odpowiedzi),
-  lista użytkowników z odznakami i kolorami, stan ankiet i przypiętych.
-- **Zasoby:** pobieranie emotek i miniatur w tle, pamięć podręczna na dysku
-  (`~/.cache/poorterm/`) i w RAM z limitem rozmiaru. Źródło emotek: [ADR-0006](adr/0006-emote-asset-source.md).
-- **Renderer:** wybór protokołu graficznego wg możliwości terminala. [ADR-0003](adr/0003-terminal-image-protocol.md).
-- **UI:** jedno okno kanału, pasek kanałów, pole wpisywania z dopełnianiem nicków i emotek.
-  Filmy przez zewnętrzny odtwarzacz: [ADR-0004](adr/0004-video-and-stream-handling.md).
+
+- **Połączenie IRC (`src/irc/`):** TLS do `irc.poorchat.net:6697` (iteracja po wszystkich adresach DNS), negocjacja CAP, logowanie `AUTHORIZATION <token>` lub zapasowe `LOGIN`, keepalive `PING` (detekcja zerwanego połączenia), wykładniczy backoff ponawiania oraz opcjonalny maskowany log ruchu (`0600`).
+- **Rozszerzenia Poorchata (`src/poorchat/`):** zamiana surowych znaczników (`reply`, `replymessage`, `poorchat.net/*`), `EMBED`, `ATTACHMENT`, `CLEARMESSAGE`, `EMOTICON` oraz `BATCH multiline` na typy domenowe. Jedyne miejsce znające format serwera.
+- **Model kanału (`src/model/`, `src/emotes.rs`, `src/text.rs`):** bufor `Timeline` (limit 2000), scalanie historii REST z IRC (czas z UUIDv1 `msgid_time`, rangi z `353`/`MODE` i `user_status`), bufor sierot dla `EMBED`/`ATTACHMENT`, kolejka wysyłki `Outbox` (etykiety `label`, `BATCH multiline` dla wiadomości > 400 B), indeks emotek po pierwszym znaku oraz sanityzacja znaków sterujących.
+- **Zasoby i media (`src/net/`, `src/media.rs`, `src/api.rs`):** 4-wątkowa pula z priorytetem (`Visible` > `Background`) wykonuje pobieranie HTTP (`ureq`), dekodowanie z limitami (PNG/APNG, JPEG, WebP, GIF, BMP, ICO, TIFF; strumieniowy wybór pierwszej widocznej klatki), skalowanie (HiDPI/Retina) oraz kodowanie `Protocol` poza wątkiem UI. Cache dyskowy w `~/.cache/poorterm/` (atomowy zapis, przycinanie do 100 MiB, bezpośredni odczyt dla zasobów immutable) i LRU miniatur w RAM (8 MB). [ADR-0006](adr/0006-emote-asset-source.md).
+- **Renderer i UI (`src/ui/`, `src/run.rs`, `src/opener.rs`):** `LayoutCache` przebudowuje wiersze po zmianie wiadomości, szerokości, emotek lub `my_nick` (podkreślenie własnego nicka, delikatne tło wzmianek i odpowiedzi do użytkownika). `Picker` wybiera Kitty, iTerm2, Sixel albo bezpieczne półbloki (`--protocol` / `config.protocol`; w półblokach emotki jako nazwy tekstowe). Wieloplatformowy `opener` (`open`, `xdg-open`, `rundll32.exe`) i opcjonalny `config.player` z wyciszonym `stdio`. [ADR-0003](adr/0003-terminal-image-protocol.md), [ADR-0004](adr/0004-video-and-stream-handling.md), [ADR-0005](adr/0005-credentials-storage.md).
 
 ## Zasady
-- Warstwa rozszerzeń jest jedynym miejscem zależnym od formatu Poorchata. Zmiana po stronie
-  serwera ma dotykać tylko jej.
-- Renderer nie wie nic o IRC, dostaje gotowe elementy (tekst, obrazek, emotka).
-- Każdy obrazek ma wersję tekstową, czyli nazwę emotki albo link, na wypadek braku grafiki.
+
+- Warstwa rozszerzeń (`src/poorchat/`) jest jedynym miejscem zależnym od formatu Poorchata.
+- Renderer nie wie nic o IRC — dostaje gotowe `VisualRow` i zakodowane `Protocol`.
+- Obrazki automatycznie pobierane są wyłącznie z `https://*.poorchat.net` (ochrona IP użytkownika); każdy obrazek i emotka mają reprezentację tekstową w trybie bez grafiki.
+- Wątek UI nie wykonuje sieci ani ciężkiego dekodowania obrazków.

@@ -3,13 +3,13 @@ name = "poorterm"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Terminalowy klient Poorchata (Sixel, Windows Terminal)"
+description = "Terminalowy klient Poorchata (Kitty, iTerm2, Sixel, półbloki)"
 
 [dependencies]
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"] }
 crossterm = "0.29"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 ureq = "3"

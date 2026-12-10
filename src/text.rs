@@ -7,6 +7,8 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
+    pub monospace: bool,
     pub fg: Option<u8>,
     pub bg: Option<u8>,
     pub spoiler: bool,
@@ -22,8 +24,17 @@ pub enum Inline {
 /// Kolor IRC `14,14` oznacza spoiler (tekst ukryty kolorem tła).
 const SPOILER_COLOR: u8 = 14;
 
+/// Usuwa znaki sterujące (w tym ESC/BEL/C1) z metadanych wyświetlanych w terminalu.
+pub fn strip_controls(s: &str) -> String {
+    s.chars()
+        .map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
 /// Dzieli tekst na fragmenty o jednakowym stylu. Obsługuje `\x02` (pogrubienie),
-/// `\x1d` (kursywa), `\x1f` (podkreślenie), `\x03fg[,bg]` (kolor) i `\x0f` (reset).
+/// `\x1d` (kursywa), `\x1f` (podkreślenie), `\x1e` (przekreślenie), `\x11` (monospace),
+/// `\x03fg[,bg]` (kolor) i `\x0f` (reset). Pozostałe znaki sterujące (poza `\n`) są usuwane.
 pub fn parse_irc_formatting(s: &str) -> Vec<(String, TextStyle)> {
     let mut out: Vec<(String, TextStyle)> = Vec::new();
     let mut style = TextStyle::default();
@@ -38,12 +49,14 @@ pub fn parse_irc_formatting(s: &str) -> Vec<(String, TextStyle)> {
 
     while let Some(c) = chars.next() {
         match c {
-            '\x02' | '\x1d' | '\x1f' | '\x0f' => {
+            '\x02' | '\x1d' | '\x1f' | '\x1e' | '\x11' | '\x0f' => {
                 flush(&mut buf, &mut out, style);
                 match c {
                     '\x02' => style.bold = !style.bold,
                     '\x1d' => style.italic = !style.italic,
                     '\x1f' => style.underline = !style.underline,
+                    '\x1e' => style.strikethrough = !style.strikethrough,
+                    '\x11' => style.monospace = !style.monospace,
                     _ => style = TextStyle::default(),
                 }
             }
@@ -60,6 +73,9 @@ pub fn parse_irc_formatting(s: &str) -> Vec<(String, TextStyle)> {
                 style.bg = bg;
                 style.spoiler = fg == Some(SPOILER_COLOR) && bg == Some(SPOILER_COLOR);
             }
+            '\n' => buf.push('\n'),
+            '\t' => buf.push(' '),
+            other if other.is_control() => {}
             other => buf.push(other),
         }
     }
@@ -89,8 +105,6 @@ fn is_word_char(c: char) -> bool {
 /// Dzieli tekst na fragmenty tekstowe, adresy i emotki. Najdłuższa nazwa wygrywa,
 /// wielkość liter ma znaczenie, emotka musi być otoczona znakami niebędącymi literą/cyfrą.
 pub fn tokenize(s: &str, emotes: &EmoteSet) -> Vec<Inline> {
-    let mut names: Vec<&str> = emotes.names();
-    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut out: Vec<Inline> = Vec::new();
 
     for (segment, style) in parse_irc_formatting(s) {
@@ -118,14 +132,14 @@ pub fn tokenize(s: &str, emotes: &EmoteSet) -> Vec<Inline> {
                 continue;
             }
             if !in_code && at_word_start {
-                let hit = names.iter().find(|name| {
-                    rest.starts_with(**name)
+                let hit = emotes.candidates_for(ch).iter().find(|name| {
+                    rest.starts_with(name.as_str())
                         && rest[name.len()..].chars().next().is_none_or(|c| !is_word_char(c))
                 });
                 if let Some(name) = hit {
                     let file = emotes.lookup(name).map(|e| e.file.clone()).unwrap_or_default();
                     flush_text(&mut plain, style, &mut out);
-                    out.push(Inline::Emote { name: (*name).to_string(), file });
+                    out.push(Inline::Emote { name: name.clone(), file });
                     i += name.len();
                     continue;
                 }
@@ -242,5 +256,15 @@ mod tests {
         assert_eq!(irc_color_rgb(4), (0xFF, 0, 0));
         assert_eq!(irc_color_rgb(16), (0, 0, 0));
         assert_eq!(irc_color_rgb(231), (0xFF, 0xFF, 0xFF));
+    }
+
+    #[test]
+    fn strips_terminal_control_chars_and_handles_empty_emote() {
+        let parts = parse_irc_formatting("hej\x1b[31m\x07\x1eprzekreślone\x1e");
+        assert_eq!(parts[0].0, "hej[31m");
+        assert!(parts[1].1.strikethrough);
+        assert_eq!(strip_controls("nick\x1b[2J\r\n"), "nick[2J  ");
+        let set = set_with(&["", "Kappa"]);
+        assert_eq!(emote_names(&tokenize("Kappa", &set)), vec!["Kappa"]);
     }
 }

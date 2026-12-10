@@ -145,13 +145,6 @@ pub fn host_allowed(url: &str) -> bool {
     host == "poorchat.net" || host.ends_with(".poorchat.net")
 }
 
-/// Wynik zadania z puli HTTP/dekodowania, wysyłany do pętli UI.
-#[derive(Debug)]
-pub struct HttpDone {
-    pub key: String,
-    pub result: Result<Vec<u8>, NetError>,
-}
-
 /// Pobiera zasób z cache i ETag; `check` waliduje świeżą odpowiedź przed zapisem.
 fn fetch_cached(
     http: &dyn Http,
@@ -181,18 +174,28 @@ pub fn get_with_etag(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Ve
     fetch_cached(http, cache, url, |_| Ok(()))
 }
 
-/// Obrazek: tylko dozwolony host i `Content-Type: image/*`.
+/// Czy zasób jest niezmienny (hash/wersja w adresie), więc trafienie w cache nie wymaga HTTP.
+pub fn is_immutable_asset(url: &str) -> bool {
+    url.starts_with("https://static.poorchat.net/emoticons/")
+        || url.starts_with("https://attachments.poorchat.net/")
+}
+
+/// Obrazek: tylko dozwolony host i `Content-Type: image/*` (albo strumień binarny z nagłówkiem obrazka).
 pub fn fetch_image(http: &dyn Http, cache: &DiskCache, url: &str) -> Result<Vec<u8>, NetError> {
     if !host_allowed(url) {
         return Err(NetError::NotAllowed);
     }
+    if is_immutable_asset(url)
+        && let Some((body, _)) = cache.get(url)
+    {
+        return Ok(body);
+    }
     fetch_cached(http, cache, url, |resp| {
-        let ct = resp.header("content-type").unwrap_or("");
-        if ct.to_ascii_lowercase().starts_with("image/") {
-            Ok(())
-        } else {
-            Err(NetError::BadContent(ct.to_string()))
-        }
+        let ct = resp.header("content-type").unwrap_or("").to_ascii_lowercase();
+        let is_image = ct.starts_with("image/")
+            || ((ct.is_empty() || ct.starts_with("application/octet-stream"))
+                && image::guess_format(&resp.body).is_ok());
+        if is_image { Ok(()) } else { Err(NetError::BadContent(ct)) }
     })
 }
 
@@ -290,6 +293,43 @@ mod tests {
         assert_eq!(body, b"[cached]");
         let seen = http.seen_headers.lock().unwrap();
         assert!(seen.iter().any(|(k, v)| k == "If-None-Match" && v == "\"v1\""));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn immutable_asset_served_from_cache_without_http() {
+        struct PanicHttp;
+        impl Http for PanicHttp {
+            fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+                panic!("nie powinno być zapytania HTTP");
+            }
+            fn post_json(&self, _: &str, _: &serde_json::Value, _: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+                unreachable!()
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("poorterm-test-imm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone());
+        let url = "https://static.poorchat.net/emoticons/Kappa.png/1x";
+        cache.put(url, None, b"cached-emote").unwrap();
+        assert_eq!(fetch_image(&PanicHttp, &cache, url).unwrap(), b"cached-emote");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn accepts_octet_stream_with_valid_image_magic() {
+        let dir = std::env::temp_dir().join(format!("poorterm-test-oct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone());
+        // Nagłówek PNG (wystarcza dla guess_format).
+        let png_magic = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let http = FakeHttp::new(200, "application/octet-stream", png_magic);
+        assert!(fetch_image(&http, &cache, "https://cdn.poorchat.net/a.png").is_ok());
+        let html = FakeHttp::new(200, "application/octet-stream", b"<html>not image</html>");
+        assert!(matches!(
+            fetch_image(&html, &cache, "https://cdn.poorchat.net/b.png"),
+            Err(NetError::BadContent(_))
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

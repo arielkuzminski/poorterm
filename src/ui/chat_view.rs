@@ -11,7 +11,7 @@ use ratatui::{
 use ratatui_image::Image;
 
 use super::layout::{RowSpan, VisualRow};
-use crate::{api::emote_url, media::ImageStore};
+use crate::{api::emote_url_for_height, media::ImageStore};
 
 /// Przewijanie: na dole (najnowsze) albo od wiersza wiadomości `msg_id` + przesunięcie.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,8 +50,44 @@ pub fn scroll_by(scroll: &Scroll, rows: &[VisualRow], delta: i32, height: u16) -
     }
 }
 
+/// Przesuwa widok tak, aby wiersze wybranej wiadomości `msg_id` mieściły się na ekranie.
+pub fn scroll_to_msg(scroll: &Scroll, rows: &[VisualRow], msg_id: &str, height: u16) -> Scroll {
+    let Some(first) = rows.iter().position(|r| r.msg_id.as_deref() == Some(msg_id)) else {
+        return scroll.clone();
+    };
+    let last = rows
+        .iter()
+        .rposition(|r| r.msg_id.as_deref() == Some(msg_id))
+        .unwrap_or(first);
+    let range = visible_range(scroll, rows, height);
+    let h = usize::from(height.max(1));
+    let max_top = rows.len().saturating_sub(h);
+    let target_top = if first < range.start {
+        first
+    } else if last >= range.end {
+        (last + 1).saturating_sub(h)
+    } else {
+        return scroll.clone();
+    }
+    .min(max_top);
+    if target_top >= max_top {
+        return Scroll::Bottom;
+    }
+    let row = &rows[target_top];
+    let row_first = rows.iter().position(|r| r.msg_index == row.msg_index).unwrap_or(target_top);
+    Scroll::Anchored {
+        msg_id: row.msg_id.clone().unwrap_or_default(),
+        row_offset: (target_top - row_first) as u16,
+    }
+}
+
 /// Klucze obrazków widocznych w `range`, których jeszcze nie ma (emotki i miniatury).
-pub fn missing_images(rows: &[VisualRow], range: Range<usize>, images: &ImageStore) -> Vec<(String, String)> {
+pub fn missing_images(
+    rows: &[VisualRow],
+    range: Range<usize>,
+    images: &ImageStore,
+    cell_height: u16,
+) -> Vec<(String, String)> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for row in &rows[range] {
@@ -60,7 +96,7 @@ pub fn missing_images(rows: &[VisualRow], range: Range<usize>, images: &ImageSto
                 RowSpan::Emote { file, .. } if !images.has_emote(file) => {
                     let key = format!("emote:{file}");
                     if seen.insert(key.clone()) {
-                        out.push((key, emote_url(file)));
+                        out.push((key, emote_url_for_height(file, cell_height)));
                     }
                 }
                 RowSpan::Block { key, url, row_in_block: 0, .. }
@@ -85,6 +121,8 @@ pub struct ChatView<'a> {
 
 const MIN_WIDTH: u16 = 20;
 const MIN_HEIGHT: u16 = 5;
+/// Delikatne tło dla wiadomości skierowanych do aktualnego użytkownika (wzmianka lub odpowiedź).
+pub const MENTION_BG: Color = Color::Rgb(46, 40, 26);
 
 impl ChatView<'_> {
     pub fn render(mut self, area: Rect, buf: &mut Buffer) {
@@ -104,11 +142,18 @@ impl ChatView<'_> {
             let y = area.y + dy as u16;
             let row = &rows[idx];
             let selected = self.selected.is_some() && row.msg_id.as_deref() == self.selected;
-            if selected {
-                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(Color::DarkGray));
+            let row_bg = if selected {
+                Some(Color::DarkGray)
+            } else if row.highlighted {
+                Some(MENTION_BG)
+            } else {
+                None
+            };
+            if let Some(color) = row_bg {
+                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(color));
             }
             for span in &row.spans {
-                self.draw_span(span, area, y, idx, &range, selected, buf);
+                self.draw_span(span, area, y, idx, &range, row_bg, selected, buf);
             }
         }
     }
@@ -121,10 +166,14 @@ impl ChatView<'_> {
         y: u16,
         idx: usize,
         range: &Range<usize>,
+        row_bg: Option<Color>,
         selected: bool,
         buf: &mut Buffer,
     ) {
-        let bg = |s: Style| if selected { s.bg(Color::DarkGray) } else { s };
+        let bg = |s: Style| match row_bg {
+            Some(color) if selected || s.bg.is_none() => s.bg(color),
+            _ => s,
+        };
         match span {
             RowSpan::Text { x, text, style } => {
                 if *x < area.width {
@@ -195,6 +244,7 @@ mod tests {
         VisualRow {
             msg_id: Some(id.into()),
             msg_index: index,
+            highlighted: false,
             spans: vec![RowSpan::Text { x: 0, text: format!("wiersz {id}"), style: Style::default() }],
         }
     }
@@ -238,9 +288,17 @@ mod tests {
         r[25].spans.push(RowSpan::Emote { x: 10, file: "Kappa.png".into(), name: "Kappa".into() });
         r[2].spans.push(RowSpan::Emote { x: 10, file: "Daleko.png".into(), name: "Daleko".into() });
         let store = ImageStore::new(1024);
-        let missing = missing_images(&r, 20..30, &store);
+        let missing = missing_images(&r, 20..30, &store, 20);
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].0, "emote:Kappa.png");
+    }
+
+    #[test]
+    fn scroll_to_msg_brings_offscreen_row_into_view() {
+        let r = rows(30);
+        let s = scroll_to_msg(&Scroll::Bottom, &r, "m5", 10);
+        let vis = visible_range(&s, &r, 10);
+        assert!(vis.contains(&5), "{vis:?}");
     }
 
     #[test]
@@ -275,5 +333,23 @@ mod tests {
         // Wiersz "m1" to drugi wiersz widoku (y = 1, bo widok przewija się do dołu, a obszar ma 6 wierszy).
         let highlighted = (0..30).any(|x| buf[(x, 1)].bg == Color::DarkGray);
         assert!(highlighted);
+    }
+
+    #[test]
+    fn mentioned_row_gets_subtle_background() {
+        let mut r = rows(3);
+        r[1].highlighted = true;
+        let mut store = ImageStore::new(1024);
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        terminal
+            .draw(|f| {
+                let scroll = Scroll::Bottom;
+                ChatView { rows: &r, scroll: &scroll, images: &mut store, selected: None }
+                    .render(f.area(), f.buffer_mut());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(0, 1)].bg, MENTION_BG);
+        assert_ne!(buf[(0, 0)].bg, MENTION_BG);
     }
 }
