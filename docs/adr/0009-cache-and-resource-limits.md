@@ -11,7 +11,7 @@ Klient pobiera i dekoduje zasoby pochodzące częściowo od obcych użytkownikó
 - skąd wolno automatycznie pobierać obrazki (pobranie z dowolnego hosta ujawnia adres IP użytkownika autorowi linku),
 - jak traktować błędy pobierania.
 
-Kod w PR #1 realizuje część tych zasad (cache 100 MiB, `MAX_DIM`, `MAX_ALLOC`, allowlista hostów), a część jest w trakcie poprawy po code review; ten ADR zbiera je jako decyzję do zaakceptowania. Liczby są **docelowe**, szczegóły może doprecyzować implementacja.
+Kod w PR #1 (po poprawkach z code review) realizuje wszystkie opisane tu zasady; ten ADR zbiera je jako decyzję do zaakceptowania przez właściciela repo. Liczby poniżej odpowiadają stałym w kodzie (`src/media.rs`, `src/net/`, `src/irc/conn.rs`).
 
 ## Rozważane opcje
 1. **Brak polityki (cache bez limitu, obrazki z dowolnych hostów).**
@@ -34,25 +34,40 @@ Kod w PR #1 realizuje część tych zasad (cache 100 MiB, `MAX_DIM`, `MAX_ALLOC`
 Propozycja: **opcja 2**, w pięciu częściach.
 
 ### Cache dyskowy
-- Katalog `~/.cache/poorterm/` (XDG), docelowy limit **100 MiB** z okresowym przycinaniem (usuwanie najstarszych) i sprzątaniem plików tymczasowych po przerwanych zapisach.
+- Katalog `~/.cache/poorterm/` (XDG), limit **100 MiB** (`DEFAULT_CACHE_LIMIT`). Co 32 zapisy (`PRUNE_EVERY`) cache jest przycinany do limitu (usuwanie najstarszych), a pliki `*.tmp` po przerwanych zapisach starsze niż 1 godzina są sprzątane.
 - Zapis atomowy (plik tymczasowy + zmiana nazwy).
-- Wpis jest dopasowywany po **pełnym URL** (a nie po samej nazwie pliku), żeby różne zasoby nie kolidowały.
+- Klucz pliku to FNV-1a 64 z adresu, a obok treści (`.bin`) i ETagu (`.etag`) zapisywany jest **pełny URL** (`.url`); niezgodny lub brakujący `.url` oznacza brak trafienia, więc kolizja skrótu nie podstawia cudzego obrazka (znane ograniczenie wyścigu `.url`/`.bin`: [known-issues](../known-issues.md)).
+- Odpowiedź HTTP jest czytana z limitem **10 MiB** (`MAX_BODY`), a cały klient HTTP ma timeout globalny 20 s.
+- Pamięć RAM: emotki — LRU **32 MiB**, miniatury i podgląd — LRU **16 MiB** (`THUMB_BUDGET`).
 
 ### Limity dekodera
-Docelowo: maksymalny wymiar obrazka (`MAX_DIM`, obecnie 4096 px), limit alokacji dekodera (`MAX_ALLOC`, obecnie 64 MiB), limit liczby klatek (surowych i zakodowanych — por. [ADR-0008](0008-animations.md)) oraz budżet animacji w megapikselach (suma pikseli klatek jednej animacji). Przekroczenie limitu kończy się błędem „za duży”, nie próbą dekodowania.
+- Maksymalny bok obrazka `MAX_DIM` = 4096 px, maksymalna liczba pikseli `MAX_PIXELS` = 4096 × 4096, limit alokacji dekodera `MAX_ALLOC` = 128 MiB (2 × największy bufor RGBA, bo dekoder trzyma jednocześnie płótno i bufor klatki).
+- Animacje: od 2 do 48 zakodowanych klatek, przy budżecie kosztu `szerokość × wysokość × klatki` ≤ 64 Mpx (duże kadry dostają mniej klatek); limit szacowanego rozmiaru 512 KiB na emotkę i 4 MiB na miniaturę/podgląd (por. [ADR-0008](0008-animations.md)). Po przekroczeniu budżetu animacja jest ucinana (traci ogon).
+- Czasy klatek: klatki ≤ 10 ms są traktowane jak 100 ms (zachowanie przeglądarek), górny limit pojedynczej klatki to 10 s.
+- Przekroczenie limitu obrazka kończy się błędem „za duży”, nie próbą dekodowania.
 
 ### Allowlista hostów
-Obrazki, miniatury i emotki pobierane **automatycznie** wyłącznie z `https://*.poorchat.net` (oraz `poorchat.net`), z weryfikacją hosta (nie sufiksu tekstowego: `evilpoorchat.net` jest odrzucany). **Przekierowania są podążane tylko wtedy, gdy cel też leży w allowliście.** Powód: ochrona adresu IP użytkownika przed autorami linków. Pozostałe linki można otworzyć ręcznie w przeglądarce.
+Obrazki, miniatury i emotki pobierane **automatycznie** wyłącznie z `https://*.poorchat.net` (oraz `poorchat.net`), z weryfikacją hosta (nie sufiksu tekstowego: `evilpoorchat.net` jest odrzucany). `host_allowed` jest ścisły: tylko schemat `https`, host złożony ze znaków `[a-z0-9.-]` (bez adresów IP i znaków specjalnych), port opcjonalny w zakresie 1–65535.
+**Przekierowania** (301, 302, 303, 307, 308) są podążane ręcznie, maksymalnie 3 razy, a **każdy** krok przechodzi `host_allowed`; inny schemat lub host spoza listy kończy się odrzuceniem. Żądania z nagłówkiem `Authorization` (token) nie podążają za przekierowaniami wcale. Powód: ochrona adresu IP użytkownika przed autorami linków i tokenu przed wysłaniem pod obcy adres. Pozostałe linki można otworzyć ręcznie w przeglądarce.
 
 ### Błędy trwałe i przejściowe
-Błędy trwałe (np. 404, nierozpoznany format, plik przekraczający limity) są zapamiętywane negatywnie, żeby nie ponawiać pobrania. Błędy przejściowe (timeout, błąd sieci, 5xx) są ponawiane z narastającym opóźnieniem (backoff) i nie zapisują wpisu negatywnego na stałe.
+Błędy trwałe (np. 404, nierozpoznany format, plik przekraczający limity, host spoza allowlisty) są zapamiętywane negatywnie, żeby nie ponawiać pobrania. Błędy przejściowe (timeout, błąd sieci, 5xx, 429) są ponawiane z backoffem: po 1. błędzie po 30 s, po 2. po 2 min, po 3. kolejnym błędzie przejściowym wpis staje się trwały. Wygaśnięcie backoffu wybudza pętlę UI i wywołuje ponowienie bez czekania na inne zdarzenie.
+
+### Kolejka zadań
+Pula 4 wątków (`IMAGE_WORKERS`) ma priorytety `Visible` > `Background`. Kolejka `Background` ma limit **256** zadań (`DEFAULT_MAX_BACKGROUND`); najstarsze są odrzucane (`Visible` nigdy), a UI dostaje `ImageReady::Dropped` i zwalnia zarezerwowany zasób, żeby mógł zostać zgłoszony ponownie.
+
+### Sieć IRC
+Połączenie TLS: DNS z limitem 10 s, 5 s na adres i 20 s łącznie na DNS i próby TCP, handshake TLS z limitem 10 s zakończony przed pierwszym zapisem do gniazda. Rejestracja (do `Ready`) ma limit 30 s, brak odpowiedzi po logowaniu — 5 s. Log IRC rotuje się do `<plik>.1` po przekroczeniu 10 MiB.
 
 ### Formaty i zależności
 - Do dekodera dochodzą formaty **BMP, ICO i TIFF** (obok PNG, JPEG, GIF, WebP). Koszt: większa powierzchnia ataku (więcej kodu parsującego z crate `image`), zmniejszana limitami dekodera i allowlistą hostów. Jeśli koszt przeważy, formaty można wyłączyć bez zmiany reszty decyzji.
-- Nowa **bezpośrednia** zależność (dodawana w ramach poprawek PR #1) `unicode-segmentation` (do podziału tekstu na klastry grafemów przy zawijaniu i edycji). Jest już tranzytywnie w `Cargo.lock`, więc nie zwiększa drzewa zależności.
+- Nowe **bezpośrednie** zależności dodane w ramach poprawek PR #1 (obie były już tranzytywnie w `Cargo.lock`, więc nie zwiększają drzewa zależności):
+  - `unicode-segmentation` — podział tekstu na klastry grafemów przy zawijaniu i edycji;
+  - `libc` pod `cfg(unix)` — odczyt odpowiedzi terminala (`ReportCellSize` iTerm2) przez `poll` na stdin z limitem czasu.
+- Wymagany Rust: `rust-version = "1.88"`.
 
 ## Konsekwencje
 - Obrazki spoza `*.poorchat.net` nie są wyświetlane inline; klient pokazuje link.
-- Po akceptacji trzeba uzgodnić z kodem dokładne liczby (limit cache, `MAX_DIM`, `MAX_ALLOC`, liczba klatek, budżet Mpx) i zaktualizować `docs/architecture.md`.
+- Liczby w tym ADR uzgodniono z kodem (po poprawkach z code review); `docs/architecture.md` je powtarza. Zmiana stałych w kodzie wymaga aktualizacji obu dokumentów.
 - Nie zmienia budżetów animacji z [ADR-0008](0008-animations.md); uzupełnia je limitami dekodera i polityką cache.
-- Do sprawdzenia: czy przycinanie cache i sprzątanie plików tymczasowych działa także po awarii procesu (test z przerwanym zapisem).
+- Sprzątanie plików `*.tmp` po przerwanym zapisie jest wykonywane przy przycinaniu cache (próg 1 godzina), więc działa także po awarii procesu; to zachowanie ma test jednostkowy, nie było sprawdzane na żywo.

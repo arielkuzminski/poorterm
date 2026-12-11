@@ -85,8 +85,10 @@ Uzasadnienie względem kryteriów:
   dopóki nie sprawdzimy, czy serwer sam unieważnia stare tokeny.
 
 ## Aneks (2026-12-11): zawężenie zapasowego `LOGIN` i higiena sekretów
-Zmiany względem pierwotnej decyzji w PR #1. Punkty oznaczone „w trakcie” są **wdrażane w tym PR po code review** — przed zamknięciem PR trzeba potwierdzić zachowanie kodu.
-- **Zapasowy `PRIVMSG Poorchat :LOGIN` jest zawężony.** Odrzucenie danych przez REST (4xx) **nie** przechodzi już na `LOGIN` przez IRC — to zamierzone: ta ścieżka i tak odrzuciłaby te same dane, a przy `echo-message` odsyłałaby hasło. Pokrywa to test `rest_rejected_does_not_fallback_to_irc_login` (`src/run.rs`). Zapas `LOGIN` zostaje tylko przy awarii sieci lub błędzie 5xx REST.
-- **Token kasowany tylko przy jawnym odrzuceniu autoryzacji** (nie przy timeoucie ani błędzie sieci) — *w trakcie*.
-- **`POORTERM_PASSWORD` niedziedziczona przez procesy potomne** (opener, odtwarzacz) — *w trakcie*.
-- **Zapis sekretu z prawami `0600` ustawianymi przed zapisem treści** (plik tworzony od razu z trybem `0600`, bez okna z szerszymi prawami) — *w trakcie*.
+Zmiany względem pierwotnej decyzji w PR #1; wszystkie poniższe punkty są wdrożone i zweryfikowane w kodzie (testy jednostkowe, Linux i Windows).
+- **Zapasowy `PRIVMSG Poorchat :LOGIN` jest zawężony.** Odrzucenie danych przez REST (4xx) **nie** przechodzi na `LOGIN` przez IRC — ta ścieżka i tak odrzuciłaby te same dane, a przy `echo-message` odsyłałaby hasło (`rest_rejected_does_not_fallback_to_irc_login`, `src/run.rs`). Zapas `LOGIN` zostaje tylko przy awarii sieci lub błędzie 5xx REST. Odpowiedź 429 jest ponawiana maksymalnie 3 razy (opóźnienie z `Retry-After` albo 2–4 s, zawsze w zakresie 2–10 s), potem logowanie kończy się komunikatem o zbyt wielu próbach.
+- **`NOTICE LOGIN` jest honorowany tylko od nadawcy `Poorchat`** (`is_login_notice`), więc inny użytkownik nie może sfałszować wyniku logowania.
+- **Token kasowany tylko przy jawnym odrzuceniu autoryzacji** (`AuthFailed`), nie przy timeoucie ani błędzie sieci (`AuthTimeout` zachowuje token). Ograniczenie: dla logowania tokenem jawne odrzucenie nie jest wykrywane (serwer milczy), więc zostaje timeout — [known-issues](../known-issues.md).
+- **`POORTERM_PASSWORD` i `POORTERM_USER` są usuwane ze środowiska procesów potomnych** (opener, odtwarzacz; `SECRET_ENV_VARS` w `src/opener.rs`).
+- **`save_secret`:** zapis do pliku tymczasowego w tym samym katalogu z trybem `0600` ustawianym na uchwycie przed zapisem treści (`fchmod`), `sync_all`, potem atomowy `rename`; katalog dostaje `0700`. Plik z szerszymi prawami jest zacieśniany.
+- **Log IRC** (`irc_log`) ma prawa `0600`, maskuje hasła i tokeny, rotuje się do `<plik>.1` po 10 MiB i nie podąża za dowiązaniem symbolicznym (sprawdzenie `symlink_metadata`, nieatomowe — [known-issues](../known-issues.md)).

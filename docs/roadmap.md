@@ -14,5 +14,5 @@
 
 ## Stan M4 (2026-12-11)
 - **Zrobione:** odtwarzanie animacji GIF, APNG i animowanego WebP w emotkach, miniaturach i podglądzie ([ADR-0008](adr/0008-animations.md), *Accepted*); otwieranie linków i filmów jednym klawiszem (`o`, `p`, `config.player`; [ADR-0004](adr/0004-video-and-stream-handling.md)); wieloplatformowy `opener` ([ADR-0007](adr/0007-cross-platform-macos-linux.md)).
-- **W trakcie poprawy w PR #1:** limity animacji i timeouty (zob. [znane problemy](known-issues.md)).
-- **Nie zrobione:** zweryfikowanie animacji w Ghostty, Kitty, WezTerm, foot i tmux; potwierdzenie, że MPC-HC + `yt-dlp` odtwarza YouTube (ADR-0004).
+- **Poprawki z code review PR #1 wdrożone:** limity animacji i obrazków, timeouty sieci, backoff błędów, higiena sekretów, multiline po uzgodnieniu capa ([ADR-0005](adr/0005-credentials-storage.md), [ADR-0009](adr/0009-cache-and-resource-limits.md), [znane problemy](known-issues.md)). Kod `cfg(unix)` zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04).
+- **Nie zrobione:** zweryfikowanie animacji w Ghostty, Kitty, WezTerm, foot i tmux oraz ponowne sprawdzenie poprawek na żywo w macOS/iTerm2; potwierdzenie, że MPC-HC + `yt-dlp` odtwarza YouTube (ADR-0004).

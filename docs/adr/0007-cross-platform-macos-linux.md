@@ -37,7 +37,7 @@ Na macOS `Ctrl+↑` przejmuje Mission Control, a MacBooki nie mają `PageUp`/`Pa
 
 ## Kryteria decyzji
 - Brak regresji na WSL2 + Windows Terminal 1.25 (Sixel, `rundll32.exe`, istniejące skróty).
-- Brak dodatkowych zależności systemowych i nowych crate'ów.
+- Brak dodatkowych zależności systemowych i nowych crate'ów (po poprawkach z code review dodano tylko `libc` pod `cfg(unix)`, do odczytu odpowiedzi terminala z limitem czasu, oraz `unicode-segmentation`; oba były już w `Cargo.lock`, zob. [ADR-0009](0009-cache-and-resource-limits.md)).
 - Bezpieczny fallback bez śmieci na ekranie w terminalach bez grafiki.
 - Zachowanie zwykłego zaznaczania tekstu w konfiguracji domyślnej.
 
@@ -61,6 +61,7 @@ Szczegóły implementacyjne (wykrywanie iTerm2 i skali Retina, wykrywanie WSL, H
   - [ADR-0004](0004-video-and-stream-handling.md): uwaga „zwykły Linux poza zakresem” przestaje obowiązywać — `opener` obsługuje `open` na macOS i `xdg-open`/`$BROWSER` na Linuksie; domyślny opener WSL bez zmian.
 - Zakres środowisk w `CLAUDE.md`, `docs/vision.md`, `README.md` i `docs/tutorial.md` jest zaktualizowany.
 - **Zakres weryfikacji (akceptacja nie oznacza gwarancji):**
-  - zweryfikowane na żywo na macOS (2026-12-11): **iTerm2** (natywny protokół i skala Retina) oraz **Terminal.app** (fallback półbloków + tekstowe nazwy emotek);
+  - zweryfikowane na żywo na macOS (2026-12-11, deklaracja autora PR): **iTerm2** (natywny protokół i skala Retina) oraz **Terminal.app** (fallback półbloków + tekstowe nazwy emotek); poprawki po code review nie były ponownie sprawdzane na żywo na macOS ani w iTerm2;
+  - zbudowane i przetestowane na Linuksie (WSL Ubuntu-24.04, Rust 1.100.1): kod `cfg(unix)`, 313 testów, `clippy` bez ostrzeżeń (to nie jest test w żywym terminalu);
   - **niezweryfikowane:** Ghostty, Kitty, WezTerm, foot i tmux (wymaga `allow-passthrough on`) — wsparcie wynika wyłącznie z automatycznego wykrywania w `ratatui-image`;
   - brak CI na `macos-latest` i `ubuntu-latest`.

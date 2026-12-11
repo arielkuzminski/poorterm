@@ -6,7 +6,7 @@ odznaki i podglądy linków — przy zużyciu RAM rzędu kilkudziesięciu MB.
 
 ## Wymagania
 
-- **Rust ≥ 1.88** (edycja 2024)
+- **Rust ≥ 1.88** (edycja 2024; `rust-version` w `Cargo.toml`)
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`); zalecany terminal z grafiką: **Ghostty**, **Kitty**, **WezTerm** lub **iTerm2** (`Terminal.app` używa trybu półbloków i nazw tekstowych emotek).
 - **Linux:** kompilator C (`build-essential` / `gcc`) oraz `xdg-open` (pakiet `xdg-utils`) do otwierania linków; zalecane terminale: **Ghostty**, **Kitty**, **WezTerm**, **foot**, **Konsole**.
 - **WSL2 / Windows:** Windows Terminal ≥ 1.22 (Sixel).
@@ -21,7 +21,7 @@ Opcje wiersza poleceń:
 - `#kanał` — nazwa kanału (domyślnie `#pancernik`)
 - `--protocol=<auto|kitty|iterm2|sixel|halfblocks>` — wymuszenie protokołu graficznego
 
-Przy pierwszym uruchomieniu program zapyta o login i hasło na Poorchat, pobierze token sesji przez REST i zapisze go w `~/.local/state/poorterm/token` (prawa `600`). Można też użyć zmiennych `POORTERM_USER` i `POORTERM_PASSWORD`.
+Przy pierwszym uruchomieniu program zapyta o login i hasło na Poorchat, pobierze token sesji przez REST i zapisze go w `~/.local/state/poorterm/token` (prawa `600`, zapis przez plik tymczasowy). Można też użyć zmiennych `POORTERM_USER` i `POORTERM_PASSWORD`; nie są one przekazywane procesom potomnym (przeglądarka, odtwarzacz).
 
 ## Konfiguracja (`~/.config/poorterm/config.toml`)
 
@@ -36,7 +36,7 @@ mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wy
 
 ## Skróty klawiszowe
 
-- **Wpisywanie:** `Enter` wyślij, `Tab`/`Shift+Tab` dopełnianie nicków i emotek, `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście.
+- **Wpisywanie:** `Enter` wyślij, `Tab`/`Shift+Tab` dopełnianie nicków i emotek, `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście (Ctrl+C działa we wszystkich trybach). Wiadomość > 400 B jest wysyłana jako `BATCH multiline` tylko wtedy, gdy serwer ten cap uzgodnił; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejony tekst (bracketed paste) jest obcinany do 4096 B.
 - **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D` (oraz kółko myszy po włączeniu `mouse = true` w `config.toml`).
 - **Tryb wyboru wiadomości:** `↑` (przy pustym polu), `Alt+↑` lub `Ctrl+↑`:
   - `↑`/`↓` lub `k`/`j` — wybór wiadomości (z autoprzewijaniem)
@@ -68,6 +68,6 @@ cargo clippy --all-targets -- -D warnings
 | [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
 | [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |
 | [Tutorial](docs/tutorial.md) | obsługa klienta krok po kroku |
-| [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo |
+| [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo i świadome ograniczenia |
 | [ADR](docs/adr/) | zapis decyzji architektonicznych |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
