@@ -747,6 +747,36 @@ mod tests {
     }
 
     #[test]
+    fn multiline_line_limit_cuts_chunks_of_multibyte_text() {
+        let mut c = chan();
+        // 3-bajtowe znaki: limit bajtów (3 * 400 = 1200) mieści 400 znaków, ale kawałki po <= 400 B
+        // mają po 399 B, więc wychodzą 4 kawałki; limit linii (3) musi je przyciąć (`chunks.truncate`).
+        c.set_caps(&ml_caps(4096, 3));
+        let out = c.compose_ex(&"€".repeat(500), None, Instant::now()).unwrap();
+        assert!(out.truncated);
+        let body_lines = out.lines.iter().filter(|l| l.contains("PRIVMSG")).count();
+        assert_eq!(body_lines, 3, "{:?}", out.lines);
+        assert_eq!(c.timeline.iter().next().unwrap().text.len(), 3 * 399);
+    }
+
+    #[test]
+    fn multiline_zero_limits_are_ignored_like_missing_cap() {
+        for (bytes, lines) in [(0, 0), (0, 24), (4096, 0)] {
+            let mut c = chan();
+            c.set_caps(&ml_caps(bytes, lines));
+            let out = c.compose_ex(&"e".repeat(300), None, Instant::now()).unwrap();
+            assert!(!out.truncated, "limity {bytes}/{lines}");
+            assert_eq!(out.lines.len(), 1, "limity {bytes}/{lines}: zwykły PRIVMSG zamiast BATCH");
+            assert!(out.lines[0].ends_with(&format!(":{}", "e".repeat(300))), "{:?}", out.lines);
+        }
+        // Ten sam tekst przy sensownych limitach i długim tekście idzie jako BATCH.
+        let mut c = chan();
+        c.set_caps(&ml_caps(4096, 24));
+        let out = c.compose_ex(&"e".repeat(1000), None, Instant::now()).unwrap();
+        assert!(out.lines.len() > 1 && !out.truncated);
+    }
+
+    #[test]
     fn caps_reset_removes_multiline() {
         let mut c = chan();
         c.set_caps(&ml_caps(4096, 24));

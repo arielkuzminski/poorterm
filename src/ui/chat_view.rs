@@ -487,7 +487,49 @@ mod tests {
     }
 
     #[test]
-    fn keyless_rows_anchor_without_jumping_to_bottom() {
+    fn keyless_messages_anchor_via_message_key_without_jumping_to_bottom() {
+        use crate::{
+            emotes::EmoteSet,
+            model::{Badges, Message, MessageState},
+            ui::layout::{LayoutOpts, layout_message},
+        };
+        use chrono::{TimeZone, Utc};
+        let opts = LayoutOpts { width: 60, font: (10, 20), images: true, emotes_as_images: true };
+        let set = EmoteSet::new();
+        let mut r: Vec<VisualRow> = Vec::new();
+        for i in 0..50usize {
+            let m = Message {
+                id: None,
+                label: None,
+                time: Utc.timestamp_opt(1_700_000_000 + i as i64, 0).unwrap(),
+                nick: "n".into(),
+                color: None,
+                badges: Badges::default(),
+                text: format!("lokalna {i}"),
+                reply: None,
+                attachments: vec![],
+                embeds: vec![],
+                state: MessageState::Confirmed,
+                is_notice: false,
+                spoiler_revealed: false,
+                rev: 0,
+            };
+            r.extend(layout_message(&m, i, false, &set, &opts, ""));
+        }
+        assert_eq!(r.len(), 50, "po jednym wierszu na wiadomość");
+        let s = scroll_by(&Scroll::Bottom, &r, -15, 10);
+        let Scroll::Anchored { msg_id, .. } = &s else { panic!("{s:?}") };
+        assert!(msg_id.starts_with(crate::ui::layout::SYNTHETIC_KEY_PREFIX), "{msg_id}");
+        assert_eq!(visible_range(&s, &r, 10), 25..35, "widok zostaje w miejscu zamiast skoczyć na dół");
+        // Wiersze mają klucz z `message_key`, więc odnajdujemy po nim konkretną wiadomość.
+        let key5 = r[5].msg_id.clone().unwrap();
+        assert_ne!(key5, r[6].msg_id.clone().unwrap());
+        let back = scroll_to_msg(&Scroll::Bottom, &r, &key5, 10);
+        assert!(visible_range(&back, &r, 10).contains(&5));
+    }
+
+    #[test]
+    fn rows_without_any_key_still_anchor_with_index_fallback() {
         let mut r = rows(50);
         for row in &mut r {
             row.msg_id = None;

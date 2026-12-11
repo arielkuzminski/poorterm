@@ -1061,6 +1061,47 @@ mod tests {
     }
 
     #[test]
+    fn keyless_messages_get_distinct_keys_that_survive_trim() {
+        use crate::model::timeline::TIMELINE_CAP;
+        let keyless = |i: usize| {
+            let mut m = base_msg(&format!("lokalna {i}"));
+            m.id = None;
+            m.time = Utc.timestamp_opt(1_700_000_000 + i as i64, 0).unwrap();
+            m
+        };
+        // Różne wiadomości (czas, treść, nick, notice) dostają różne klucze.
+        let mut keys = std::collections::HashSet::new();
+        for i in 0..50 {
+            assert!(keys.insert(message_key(&keyless(i))), "kolizja klucza dla {i}");
+        }
+        let mut other_nick = keyless(0);
+        other_nick.nick = "inny".into();
+        let mut notice = keyless(0);
+        notice.is_notice = true;
+        assert_ne!(message_key(&other_nick), message_key(&keyless(0)));
+        assert_ne!(message_key(&notice), message_key(&keyless(0)));
+
+        // Klucz wiersza ostatniej wiadomości przetrwa przycięcie osi czasu (zmienia się indeks, nie klucz).
+        let mut tl = Timeline::new();
+        for i in 0..TIMELINE_CAP {
+            tl.push(keyless(i));
+        }
+        let set = EmoteSet::new();
+        let mut cache = LayoutCache::new();
+        let key_of = |rows: &[VisualRow], text: &str| {
+            rows.iter()
+                .find(|r| r.spans.iter().any(|s| matches!(s, RowSpan::Text { text: t, .. } if t.contains(text))))
+                .and_then(|r| r.msg_id.clone())
+        };
+        let before = key_of(cache.rows(&tl, &set, &opts(60), ""), &format!("lokalna {}", TIMELINE_CAP - 1)).unwrap();
+        assert!(before.starts_with(SYNTHETIC_KEY_PREFIX));
+        tl.push(keyless(TIMELINE_CAP));
+        assert_eq!(tl.len(), TIMELINE_CAP, "najstarsza wiadomość została przycięta");
+        let after = key_of(cache.rows(&tl, &set, &opts(60), ""), &format!("lokalna {}", TIMELINE_CAP - 1)).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn format_size_polish() {
         assert_eq!(format_size(12), "12 B");
         assert_eq!(format_size(1200), "1,2 kB");
