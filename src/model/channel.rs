@@ -67,6 +67,7 @@ pub struct Channel {
     pub users: BTreeMap<String, UserInfo>,
     pub my_nick: String,
     pub outbox: Outbox,
+    /// Zablokowane nicki w postaci `user_key` (małe litery); porównanie nie zależy od wielkości liter.
     pub blocked: HashSet<String>,
     orphans: Vec<(Instant, Orphan)>,
     /// Limity `multiline` z negocjacji CAP; `None` = serwer nie potwierdził (wtedy bez `BATCH`).
@@ -131,7 +132,7 @@ impl Channel {
 
     pub fn apply(&mut self, ev: &ServerEvent, now: Instant) {
         if let Some(target) = Self::event_channel(ev)
-            && !target.eq_ignore_ascii_case(&self.name)
+            && target.to_lowercase() != self.name.to_lowercase()
         {
             return;
         }
@@ -196,7 +197,7 @@ impl Channel {
                 }
             }
             ServerEvent::Blocks(list) => {
-                self.blocked = list.iter().cloned().collect();
+                self.blocked = list.iter().map(|n| user_key(n)).collect();
             }
             _ => {}
         }
@@ -236,7 +237,7 @@ impl Channel {
                 return;
             }
         }
-        if self.blocked.contains(&line.nick) {
+        if self.blocked.contains(&user_key(&line.nick)) {
             return;
         }
         if let Some(id) = &line.msgid && self.timeline.get(id).is_some() {
@@ -609,6 +610,43 @@ mod tests {
         c.apply(&ServerEvent::Message(line("m3", "nick1", "c")), t0);
         c.apply(&ServerEvent::ClearUser { channel: "#pancernik".into(), nick: "nick1".into() }, t0);
         assert_eq!(c.timeline.len(), 1);
+    }
+
+    #[test]
+    fn clear_user_ignores_nick_case() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Message(line("m1", "Nick1", "a")), t0);
+        c.apply(&ServerEvent::Message(line("m2", "nick2", "b")), t0);
+        c.apply(&ServerEvent::ClearUser { channel: "#pancernik".into(), nick: "NICK1".into() }, t0);
+        assert!(c.timeline.get("m1").is_none());
+        assert!(c.timeline.get("m2").is_some());
+    }
+
+    #[test]
+    fn blocked_nick_ignores_case() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Blocks(vec!["Spamer".into()]), t0);
+        c.apply(&ServerEvent::Message(line("m1", "SPAMER", "a")), t0);
+        c.apply(&ServerEvent::Message(line("m2", "spamer", "b")), t0);
+        c.apply(&ServerEvent::Message(line("m3", "Ktos", "c")), t0);
+        assert!(c.timeline.get("m1").is_none() && c.timeline.get("m2").is_none());
+        assert!(c.timeline.get("m3").is_some());
+    }
+
+    #[test]
+    fn channel_name_matches_case_insensitively_for_non_ascii() {
+        let mut c = Channel::new("#Łódź".into());
+        let t0 = Instant::now();
+        let mut l = line("m1", "nick1", "cześć");
+        l.target = "#łódź".into();
+        c.apply(&ServerEvent::Message(l), t0);
+        assert!(c.timeline.get("m1").is_some(), "kanał z inną wielkością znaków nie-ASCII ma pasować");
+        let mut other = line("m2", "nick1", "x");
+        other.target = "#inny".into();
+        c.apply(&ServerEvent::Message(other), t0);
+        assert!(c.timeline.get("m2").is_none());
     }
 
     #[test]

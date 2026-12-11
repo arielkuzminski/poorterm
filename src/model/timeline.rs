@@ -116,10 +116,11 @@ impl Timeline {
         self.items.len() != before
     }
 
-    /// Usuwa wszystkie wiadomości danego nicka. Zwraca liczbę usuniętych.
+    /// Usuwa wszystkie wiadomości danego nicka (bez rozróżniania wielkości liter, jak `users`).
+    /// Zwraca liczbę usuniętych.
     pub fn remove_nick(&mut self, nick: &str) -> usize {
         let before = self.items.len();
-        self.items.retain(|m| m.nick != nick);
+        self.items.retain(|m| !crate::text::nick_eq(&m.nick, nick));
         if self.items.len() != before {
             self.bump();
         }
@@ -274,5 +275,7 @@ mod tests {
         t.push(msg("b", 2));
         assert_eq!(t.remove_nick("n"), 2);
         assert!(t.is_empty());
+        t.push(msg("c", 3));
+        assert_eq!(t.remove_nick("N"), 1, "wielkość liter nie ma znaczenia");
     }
 }
