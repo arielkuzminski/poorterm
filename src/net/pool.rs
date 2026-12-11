@@ -2,6 +2,8 @@
 //!
 //! Kolejka tła ma limit długości (najstarsze zadania `Background` są odrzucane, `Visible` nigdy),
 //! a zadania zgłoszone przez `submit_with_generation` są pomijane, gdy ich generacja wygasła.
+//! Zadanie zgłoszone z `on_drop` dostaje powiadomienie, gdy zostanie wyrzucone z kolejki lub pominięte
+//! (bez uruchomienia), żeby zgłaszający mógł zwolnić zasób zarezerwowany pod to zadanie.
 
 use std::{
     collections::VecDeque,
@@ -28,6 +30,8 @@ struct Queued {
     run: Job,
     /// Generacja zgłoszenia i jej źródło; zadanie z wygasłą generacją jest pomijane przy odbiorze.
     generation: Option<(Arc<AtomicU64>, u64)>,
+    /// Wołane (poza blokadą kolejki), gdy zadanie zostaje odrzucone bez uruchomienia.
+    on_drop: Option<Job>,
 }
 
 #[derive(Default)]
@@ -85,14 +89,28 @@ impl Pool {
     }
 
     pub fn submit(&self, prio: Priority, job: Box<dyn FnOnce() + Send>) {
-        self.push(prio, Queued { run: job, generation: None });
+        self.push(prio, Queued { run: job, generation: None, on_drop: None });
+    }
+
+    /// Jak `submit`, ale `on_drop` zostanie wywołane, jeśli zadanie nie wykona się, bo wypadło z kolejki
+    /// `Background` (przepełnienie). Wywołanie następuje w wątku zgłaszającego, poza blokadą kolejki.
+    pub fn submit_with_drop(&self, prio: Priority, job: Box<dyn FnOnce() + Send>, on_drop: Box<dyn FnOnce() + Send>) {
+        self.push(prio, Queued { run: job, generation: None, on_drop: Some(on_drop) });
     }
 
     /// Jak `submit`, ale zadanie jest pomijane, jeśli do jego odbioru `generation` zostanie zmieniona
     /// (np. `fetch_add` przy zmianie kanału lub przeładowaniu), czyli stało się nieaktualne.
-    pub fn submit_with_generation(&self, prio: Priority, generation: &Arc<AtomicU64>, job: Box<dyn FnOnce() + Send>) {
+    /// Na przyszłość: klient v1 ma jeden kanał na sesję, więc produkcyjny kod tego jeszcze nie woła.
+    /// `on_drop` (opcjonalne) działa też przy pominięciu z powodu wygasłej generacji.
+    pub fn submit_with_generation(
+        &self,
+        prio: Priority,
+        generation: &Arc<AtomicU64>,
+        job: Box<dyn FnOnce() + Send>,
+        on_drop: Option<Box<dyn FnOnce() + Send>>,
+    ) {
         let expected = generation.load(AtomicOrdering::Acquire);
-        self.push(prio, Queued { run: job, generation: Some((Arc::clone(generation), expected)) });
+        self.push(prio, Queued { run: job, generation: Some((Arc::clone(generation), expected)), on_drop });
     }
 
     /// Liczba oczekujących zadań `(visible, background)`.
@@ -103,6 +121,7 @@ impl Pool {
 
     fn push(&self, prio: Priority, queued: Queued) {
         let (m, cvar) = &*self.shared;
+        let mut dropped = Vec::new();
         {
             let mut q = lock(m);
             match prio {
@@ -110,13 +129,26 @@ impl Pool {
                 Priority::Background => {
                     // Przy przepełnieniu odrzucamy najstarsze zadanie tła (najmniej aktualne).
                     while q.background.len() >= self.max_background {
-                        q.background.pop_front();
+                        if let Some(old) = q.background.pop_front() {
+                            dropped.push(old);
+                        }
                     }
                     q.background.push_back(queued);
                 }
             }
         }
         cvar.notify_one();
+        // Powiadomienia poza blokadą kolejki.
+        for old in dropped {
+            notify_dropped(old);
+        }
+    }
+}
+
+fn notify_dropped(queued: Queued) {
+    if let Some(on_drop) = queued.on_drop {
+        // Zły callback nie może zabić wątku zgłaszającego ani roboczego.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_drop));
     }
 }
 
@@ -135,6 +167,7 @@ fn worker(shared: &Shared) {
         if let Some((source, expected)) = &job.generation
             && source.load(AtomicOrdering::Acquire) != *expected
         {
+            notify_dropped(job);
             continue;
         }
         // Panika w zadaniu nie może zabić całej puli.
@@ -213,16 +246,47 @@ mod tests {
             let tx = done_tx.clone();
             pool.submit_with_generation(Priority::Visible, &generation, Box::new(move || {
                 let _ = tx.send(name);
-            }));
+            }), None);
         }
         generation.fetch_add(1, AtomicOrdering::AcqRel);
         let tx = done_tx.clone();
         pool.submit_with_generation(Priority::Visible, &generation, Box::new(move || {
             let _ = tx.send("nowe");
-        }));
+        }), None);
         gate.send(()).unwrap();
         assert_eq!(done_rx.recv().unwrap(), "nowe");
         assert!(done_rx.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn overflowed_background_job_calls_on_drop() {
+        let pool = Pool::with_limit(1, 1).unwrap();
+        let gate = block_single_worker(&pool);
+        let (drop_tx, drop_rx) = mpsc::channel::<&'static str>();
+        for name in ["A", "B"] {
+            let tx = drop_tx.clone();
+            pool.submit_with_drop(Priority::Background, Box::new(|| {}), Box::new(move || {
+                let _ = tx.send(name);
+            }));
+        }
+        // Limit 1: "A" wypadło z kolejki, "B" czeka i nie dostaje powiadomienia.
+        assert_eq!(drop_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "A");
+        gate.send(()).unwrap();
+        assert!(drop_rx.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn stale_generation_job_calls_on_drop() {
+        let pool = Pool::new(1);
+        let gate = block_single_worker(&pool);
+        let generation = Arc::new(AtomicU64::new(0));
+        let (drop_tx, drop_rx) = mpsc::channel::<()>();
+        pool.submit_with_generation(Priority::Visible, &generation, Box::new(|| {}), Some(Box::new(move || {
+            let _ = drop_tx.send(());
+        })));
+        generation.fetch_add(1, AtomicOrdering::AcqRel);
+        gate.send(()).unwrap();
+        assert!(drop_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
     }
 
     #[test]

@@ -38,6 +38,8 @@ pub enum ImageReady {
     Emote { file: String, proto: Result<AnimatedProtocol, ImageError> },
     Thumb { key: String, result: Result<(AnimatedProtocol, usize), ImageError> },
     Full { key: String, result: Result<AnimatedProtocol, ImageError> },
+    /// Zadanie wypadło z kolejki puli bez uruchomienia: klucz trzeba zwolnić z `inflight`.
+    Dropped { key: String },
 }
 
 // Zdarzenia są krótkotrwałe (kolejka mpsc), więc różnica rozmiarów wariantów nie ma znaczenia.

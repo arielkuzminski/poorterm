@@ -81,6 +81,16 @@ enum JobKind {
     Full { key: String, font: media::FontSize, max_cols: u16, max_rows: u16 },
 }
 
+impl JobKind {
+    /// Klucz w `inflight` zarezerwowany przez zgłaszającego to zadanie.
+    fn inflight_key(&self) -> String {
+        match self {
+            JobKind::Emote { file, .. } => format!("emote:{file}"),
+            JobKind::Thumb { key, .. } | JobKind::Full { key, .. } => key.clone(),
+        }
+    }
+}
+
 /// Uruchamia całego klienta. `args`: argumenty wiersza poleceń (bez nazwy programu).
 pub fn run(args: Vec<String>) -> Result<(), String> {
     // Wątek główny zapisujemy przed `ratatui::init()`: tylko on może przywracać terminal przy panice.
@@ -561,6 +571,9 @@ fn handle_image(
     ctx: &mut Ctx,
 ) {
     match ready {
+        ImageReady::Dropped { key } => {
+            release_dropped(&mut ctx.inflight, &key);
+        }
         ImageReady::Emote { file, proto } => {
             let key = format!("emote:{file}");
             ctx.inflight.remove(&key);
@@ -594,6 +607,29 @@ fn handle_image(
             }
         }
     }
+}
+
+/// Zwalnia klucz zadania odrzuconego przez pulę; bez tego obrazek nigdy nie byłby zgłoszony ponownie.
+fn release_dropped(inflight: &mut HashSet<String>, key: &str) -> bool {
+    inflight.remove(key)
+}
+
+/// Zgłasza zadanie do puli; jeśli pula je odrzuci (przepełniona kolejka tła), wysyła `Dropped`.
+fn submit_tracked(
+    pool: &Pool,
+    prio: Priority,
+    tx: &mpsc::Sender<AppEvent>,
+    key: String,
+    job: Box<dyn FnOnce() + Send>,
+) {
+    let tx = tx.clone();
+    pool.submit_with_drop(
+        prio,
+        job,
+        Box::new(move || {
+            let _ = tx.send(AppEvent::Image(ImageReady::Dropped { key }));
+        }),
+    );
 }
 
 /// Zapisuje błąd obrazka: przejściowy wygasa (30 s, potem 2 min), trwały zostaje do `clear_failed`.
@@ -702,8 +738,12 @@ fn submit_image(ctx: &mut Ctx, prio: Priority, url: String, kind: JobKind) {
     let cache = Arc::clone(&ctx.cache);
     let picker = Arc::clone(&ctx.picker);
     let tx = ctx.tx.clone();
-    ctx.pool.submit(
+    let key = kind.inflight_key();
+    submit_tracked(
+        &ctx.pool,
         prio,
+        &ctx.tx,
+        key,
         Box::new(move || {
             let ev = run_image_job(kind, &picker, || fetch_image(http.as_ref(), cache.as_ref(), &url));
             let _ = tx.send(AppEvent::Image(ev));
@@ -1018,6 +1058,38 @@ fn build_picker(mode: ImageProtocol) -> Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_background_job_releases_inflight_key() {
+        let pool = Pool::with_limit(1, 1).unwrap();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        // Zajmujemy jedyny wątek, żeby zadania tła zostały w kolejce.
+        pool.submit(Priority::Visible, Box::new(move || {
+            let _ = started_tx.send(());
+            let _ = gate_rx.recv();
+        }));
+        started_rx.recv().unwrap();
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+        let mut inflight: HashSet<String> = HashSet::new();
+        for key in ["emote:a.webp", "emote:b.webp"] {
+            assert!(inflight.insert(key.to_string()));
+            submit_tracked(&pool, Priority::Background, &tx, key.to_string(), Box::new(|| {}));
+        }
+        // Limit 1: starsze zadanie wypadło i pula zgłosiła `Dropped` z jego kluczem.
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            AppEvent::Image(ImageReady::Dropped { key }) => {
+                assert_eq!(key, "emote:a.webp");
+                assert!(release_dropped(&mut inflight, &key));
+            }
+            _ => panic!("oczekiwano Dropped"),
+        }
+        assert!(!inflight.contains("emote:a.webp"));
+        assert!(inflight.contains("emote:b.webp"), "zadanie w kolejce zostaje w inflight");
+        // Zwolniony klucz można zgłosić ponownie (np. z `Visible`).
+        assert!(inflight.insert("emote:a.webp".to_string()));
+        drop(gate_tx);
+    }
 
     #[test]
     fn startup_order_without_network() {
