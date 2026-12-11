@@ -3,6 +3,7 @@
 - **Status:** Accepted (2026-12-05)
 - **Data:** 2026-12-04
 - **Aktualizacja:** 2026-12-05 (decyzja zaakceptowana przez użytkownika)
+- **Rozszerzony przez:** [ADR-0007](0007-cross-platform-macos-linux.md) (zakres środowisk: opener `open`/`xdg-open`; uwaga „zwykły Linux poza zakresem” nieaktualna)
 - **Powiązany research:** [05 — filmy i osadzenia](../research/05-video-and-embeds.md), [04 — obrazki i załączniki](../research/04-images-and-attachments.md)
 
 ## Kontekst

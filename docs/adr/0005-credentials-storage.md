@@ -83,3 +83,10 @@ Uzasadnienie względem kryteriów:
   - czy `AUTHORIZATION` także wraca przez `echo-message`.
 - Przy zmianie hasła (zadanie 6 w [user-todo](../user-todo.md)) trzeba skasować plik `token` i zalogować się ponownie,
   dopóki nie sprawdzimy, czy serwer sam unieważnia stare tokeny.
+
+## Aneks (2026-12-11): zawężenie zapasowego `LOGIN` i higiena sekretów
+Zmiany względem pierwotnej decyzji w PR #1. Punkty oznaczone „w trakcie” są **wdrażane w tym PR po code review** — przed zamknięciem PR trzeba potwierdzić zachowanie kodu.
+- **Zapasowy `PRIVMSG Poorchat :LOGIN` jest zawężony.** Odrzucenie danych przez REST (4xx) **nie** przechodzi już na `LOGIN` przez IRC — to zamierzone: ta ścieżka i tak odrzuciłaby te same dane, a przy `echo-message` odsyłałaby hasło. Pokrywa to test `rest_rejected_does_not_fallback_to_irc_login` (`src/run.rs`). Zapas `LOGIN` zostaje tylko przy awarii sieci lub błędzie 5xx REST.
+- **Token kasowany tylko przy jawnym odrzuceniu autoryzacji** (nie przy timeoucie ani błędzie sieci) — *w trakcie*.
+- **`POORTERM_PASSWORD` niedziedziczona przez procesy potomne** (opener, odtwarzacz) — *w trakcie*.
+- **Zapis sekretu z prawami `0600` ustawianymi przed zapisem treści** (plik tworzony od razu z trybem `0600`, bez okna z szerszymi prawami) — *w trakcie*.

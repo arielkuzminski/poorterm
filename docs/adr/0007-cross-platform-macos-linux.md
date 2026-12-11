@@ -1,48 +1,66 @@
 # ADR-0007: Wsparcie dla macOS i natywnego Linuksa
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-11)
 - **Data:** 2026-12-11
+- **Aktualizacja:** 2026-12-11 (decyzja zaakceptowana przez właściciela repo)
 - **Powiązany research:** [08 — grafika w terminalu](../research/08-terminal-graphics.md), [03 — emotki](../research/03-emotes.md), [ADR-0003](0003-terminal-image-protocol.md), [ADR-0004](0004-video-and-stream-handling.md)
 
 ## Kontekst
 Pierwotnym środowiskiem docelowym poorterm był wyłącznie WSL2 + Windows Terminal 1.25 (Sixel), co zapisały [ADR-0003](0003-terminal-image-protocol.md) i [ADR-0004](0004-video-and-stream-handling.md) („zwykły Linux poza zakresem, ale moduł `opener` powinien to umożliwiać”).
 
-W praktyce cały stos zależności w `Cargo.toml` (`ratatui`, `ratatui-image`, `crossterm`, `image`, `rustls`, `ureq`, `rpassword`) kompiluje się natywnie na macOS i Linuksie bez zewnętrznych bibliotek C, a katalogi XDG (`src/paths.rs`) i prawa `700`/`600` (`src/auth.rs`) działają tam od razu. Jedynymi barierami uruchomienia i wygodnego używania okazały się cztery założenia specyficzne dla WSL/Windows Terminal:
+Stos zależności (`ratatui`, `ratatui-image`, `crossterm`, `image`, `rustls`, `ureq`, `rpassword`) kompiluje się natywnie na macOS i Linuksie bez zewnętrznych bibliotek C, a katalogi XDG i prawa `700`/`600` działają tam od razu. Barierami były trzy grupy założeń specyficznych dla WSL/Windows Terminal.
 
-1. **Otwieranie linków (`src/opener.rs`):** na sztywno wywoływane `rundll32.exe` / `explorer.exe` nie istnieją na macOS ani natywnym Linuksie; ponadto na Linuksie `xdg-open` i przeglądarki potrafią wypisywać ostrzeżenia GTK/Mesa na `stderr` (psując ekran TUI), a nieodebrany `Child` zostawia procesy zombie.
-2. **Protokoły graficzne i HiDPI (`src/run.rs`, `src/media.rs`, `src/api.rs`):**
-   - Na macOS i Linuksie popularne terminale (Ghostty, Kitty, WezTerm, iTerm2) używają protokołów **Kitty** lub **iTerm2** zamiast Sixel, a domyślny `Terminal.app` i część terminali VTE/Alacritty nie mają żadnego protokołu obrazkowego — zapasowy fallback `build_picker()` wymuszający Sixel zalewał je surowymi sekwencjami.
-   - Na ekranach Retina / HiDPI komórki mają często `16×32` lub `20×40` px; twardy limit `18 px` w `emote_canvas` spłaszczał emotki do mniej niż połowy wiersza, a skala `/1x` (28 px) była zbyt mała.
-3. **Skróty klawiszowe i mysz (`src/ui/app.rs`, `src/run.rs`):**
-   - Na macOS `Ctrl+↑` jest domyślnie przejmowane przez Mission Control, a MacBooki nie mają fizycznych klawiszy `PageUp`/`PageDown`/`Home`/`End`.
-   - Włączenie `EnableMouseCapture` daje przewijanie kółkiem/gładzikiem, ale blokuje zwykłe zaznaczanie tekstu w terminalu (wymaga `Shift`/`Option`) i musi być czyszczone także przy panice (`ratatui::restore()` nie wysyła `DisableMouseCapture`).
+### Otwieranie linków
+Na sztywno wywoływane `rundll32.exe` / `explorer.exe` nie istnieją na macOS ani natywnym Linuksie. Ponadto `xdg-open` i przeglądarki potrafią wypisywać ostrzeżenia na `stderr` (psując ekran TUI), a nieodebrany proces potomny zostaje zombie.
+
+### Protokoły graficzne i HiDPI
+- Popularne terminale macOS/Linux (Ghostty, Kitty, WezTerm, iTerm2) używają protokołów **Kitty** lub **iTerm2** zamiast Sixel, a `Terminal.app` i część terminali VTE/Alacritty nie mają żadnego protokołu obrazkowego — wymuszany Sixel zalewał je surowymi sekwencjami.
+- Na ekranach Retina / HiDPI komórki mają często `16×32` lub `20×40` px, więc stały limit wysokości emotki spłaszczał ją do mniej niż połowy wiersza.
+
+### Skróty klawiszowe i mysz
+Na macOS `Ctrl+↑` przejmuje Mission Control, a MacBooki nie mają `PageUp`/`PageDown`/`Home`/`End`. Przechwytywanie myszy daje przewijanie, ale blokuje zwykłe zaznaczanie tekstu.
 
 ## Rozważane opcje
 1. **Pozostać wyłącznie przy WSL2 + Windows Terminal.**
-   - Plusy: zero zmian w `opener`, `build_picker` i skrótach; brak potrzeby weryfikacji Kitty/iTerm2.
-   - Minusy: użytkownicy macOS i natywnego Linuksa nie mogą otwierać linków, dostają krzaki w `Terminal.app`/GNOME Terminal i mikroskopijne emotki na Retinie, mimo że binarka i tak się kompiluje.
-2. **Wieloplatformowe wsparcie w jednym kodzie bez dodatkowych zależności (`cfg` + automatyczne wykrywanie `ratatui-image` + opcje w `config.toml`).**
-   - `opener.rs`: `open` (macOS), `xdg-open` z zapasem `$BROWSER` (natywny Linux), `rundll32.exe` / `explorer.exe` (Windows i WSL wykrywany przez `WSL_INTEROP`/`WSL_DISTRO_NAME`/`/proc/sys/kernel/osrelease`), zawsze z `Stdio::null()` i odbieraniem `child.wait()` w wątku.
-   - `build_picker()`: automatyczne wykrywanie `Picker::from_query_stdio_with_options()` (obsługuje Kitty, iTerm2, Sixel, półbloki; dla `iTerm.app` pomija sondę Kitty/Sixel, wybiera natywny protokół `Iterm2`, a poza `tmux` po udanej sondzie TTY pyta o skalę Retina przez `OSC 1337;ReportCellSize`, bo `CSI 16 t` zwraca punkty logiczne, a `OSC 1337 width=Npx` wymaga pikseli fizycznych), bezpieczny fallback `Picker::halfblocks()` z emotkami jako tekst (zgodnie z projektem v1) oraz jawne nadpisanie `--protocol` / `config.protocol`.
-   - `emote_canvas()` / `emote_url_for_height()`: wysokość płótna z `font.1 - 2` bez górnego limitu `18 px`, skala `/2x` (56 px, potwierdzona w research 03) dla komórek `> 28 px`.
-   - Klawiatura i mysz: dodatkowe skróty niekonfliktujące z istniejącymi (`Alt+↑`, `Ctrl+U`/`Ctrl+D`, `Ctrl+A`/`Ctrl+E`, `j`/`k` w `Select`); obsługa myszy **wyłączona domyślnie** (`mouse = false` w `config.toml`), żeby nie psuć natywnego zaznaczania tekstu, z bezpiecznym `DisableMouseCapture` w panic hooku po włączeniu `mouse = true`.
-   - Plusy: zero nowych crate'ów, brak regresji dla WSL2 + Windows Terminal, przewidywalny fallback na każdym terminalu.
-   - Minusy: wymaga testów ręcznych zachowania protokołów Kitty i iTerm2 przy przewijaniu i w `tmux` na żywych terminalach macOS/Linux.
-3. **Użyć zewnętrznej biblioteki (`open` crate) i pełnego przełącznika środowisk z konfiguracją per OS.**
+   - Plusy: zero zmian, brak potrzeby weryfikacji Kitty/iTerm2.
+   - Minusy: użytkownicy macOS i Linuksa nie otwierają linków, dostają krzaki w terminalach bez grafiki i mikroskopijne emotki na Retinie, mimo że binarka się kompiluje.
+2. **Wieloplatformowe wsparcie w jednym kodzie, bez dodatkowych zależności.**
+   - Otwieranie linków przez `std::process::Command` zależnie od systemu (WSL wykrywany), wyciszone `stdio`.
+   - Automatyczne wykrywanie protokołu graficznego (Kitty, iTerm2, Sixel), bezpieczny fallback do półbloków i jawne nadpisanie (`--protocol`, `config.protocol`).
+   - Skalowanie emotek pod HiDPI/Retina.
+   - Dodatkowe skróty niekonfliktujące z istniejącymi i opcjonalna mysz, domyślnie wyłączona.
+   - Plusy: zero nowych crate'ów, brak regresji dla WSL2 + Windows Terminal, przewidywalny fallback.
+   - Minusy: wymaga testów ręcznych na żywych terminalach macOS/Linux.
+3. **Zewnętrzna biblioteka (`open` crate) i konfiguracja per OS.**
    - Plusy: gotowa logika otwierania linków.
-   - Minusy: zbędna zależność do czegoś, co zajmuje ~40 linii w `std::process::Command` z własną kontrolą `Stdio::null()` i `config.player`.
+   - Minusy: zbędna zależność do czegoś, co zajmuje ~40 linii w `std::process::Command`.
 
 ## Kryteria decyzji
 - Brak regresji na WSL2 + Windows Terminal 1.25 (Sixel, `rundll32.exe`, istniejące skróty).
-- Brak dodatkowych zależności systemowych i nowych crate'ów w `Cargo.toml`.
-- Bezpieczny fallback bez śmieci na ekranie w terminalach bez grafiki (`Terminal.app`, GNOME Terminal, `tmux` bez passthrough).
-- Zachowanie zwykłego zaznaczania tekstu w terminalu w konfiguracji domyślnej.
+- Brak dodatkowych zależności systemowych i nowych crate'ów.
+- Bezpieczny fallback bez śmieci na ekranie w terminalach bez grafiki.
+- Zachowanie zwykłego zaznaczania tekstu w konfiguracji domyślnej.
 
 ## Decyzja
-*(Proponowana — czeka na akceptację opiekuna projektu)*: **opcja 2** — wieloplatformowy `opener` w `std`, bezpieczny fallback `Picker::halfblocks()` z `--protocol`, skalowanie emotek dla HiDPI (`/2x`), dodatkowe skróty pod macOS/laptopy oraz opcjonalna mysz (`mouse = false` domyślnie) z czyszczeniem w panic hooku.
+**Decyzja (zaakceptowana przez właściciela repo 2026-12-11):** opcja 2, w trzech częściach.
+
+### Otwieranie linków
+Wieloplatformowy `opener` oparty o `std`: `open` (macOS), `xdg-open` z zapasem `$BROWSER` (natywny Linux), `rundll32.exe` / `explorer.exe` (Windows i WSL). Wyjście procesu jest wyciszone, a proces odbierany.
+
+### Protokoły graficzne i HiDPI
+Protokół jest wykrywany automatycznie; poza Sixelem akceptowane są Kitty i iTerm2. Gdy terminal nie obsługuje żadnego protokołu graficznego, klient używa półbloków, a emotki wyświetla jako tekst (zgodnie z projektem v1). Wymuszenie: `--protocol` / `config.protocol`. Dla komórek HiDPI klient pobiera wariant emotek `/2x` ([research 03](../research/03-emotes.md)).
+
+### Skróty klawiszowe i mysz
+Dodatkowe skróty niekonfliktujące z istniejącymi (`Alt+↑`, `Ctrl+U`/`Ctrl+D`, `Ctrl+A`/`Ctrl+E`, `j`/`k` w trybie wyboru). Obsługa myszy jest **domyślnie wyłączona** (`mouse = false`), a po włączeniu czyszczona także przy panice.
+
+Szczegóły implementacyjne (wykrywanie iTerm2 i skali Retina, wykrywanie WSL, HiDPI): [research 08](../research/08-terminal-graphics.md#wsparcie-macos-i-linuksa--szczegóły-implementacji-adr-0007).
 
 ## Konsekwencje
-- Rozszerza [ADR-0003](0003-terminal-image-protocol.md) (poza Sixelem akceptowane są Kitty i iTerm2 wykrywane przez `ratatui-image`, z jawnym `--protocol`) oraz [ADR-0004](0004-video-and-stream-handling.md) (dodany `open` na macOS i `xdg-open`/`$BROWSER` na Linuksie).
-- Wymaga zaktualizowania zakresu środowisk w `CLAUDE.md`, `docs/vision.md`, `README.md` i `docs/tutorial.md`.
-- Zweryfikowane na żywo na macOS (2026-12-11): **iTerm2** (natywny `OSC 1337` + skala Retina z `ReportCellSize`: ostre emotki 2×1 i miniatury) oraz **Terminal.app** (bezpieczny fallback półbloków + tekstowe nazwy emotek).
-- Do wykonania przed uznaniem pełnego wsparcia wszystkich terminali za zweryfikowane na żywo: testy ręczne w Ghostty, Kitty, WezTerm, `foot` i `tmux` (z `allow-passthrough on`), a w przyszłości CI na `macos-latest` i `ubuntu-latest`.
+- **Rozszerza decyzje wcześniejszych ADR (ich status pozostaje Accepted):**
+  - [ADR-0003](0003-terminal-image-protocol.md): wybór „Sixel z automatycznym wykryciem i fallbackiem półblokami” obejmuje teraz także Kitty i iTerm2 oraz jawne `--protocol`; Sixel pozostaje protokołem WSL2 + Windows Terminal.
+  - [ADR-0004](0004-video-and-stream-handling.md): uwaga „zwykły Linux poza zakresem” przestaje obowiązywać — `opener` obsługuje `open` na macOS i `xdg-open`/`$BROWSER` na Linuksie; domyślny opener WSL bez zmian.
+- Zakres środowisk w `CLAUDE.md`, `docs/vision.md`, `README.md` i `docs/tutorial.md` jest zaktualizowany.
+- **Zakres weryfikacji (akceptacja nie oznacza gwarancji):**
+  - zweryfikowane na żywo na macOS (2026-12-11): **iTerm2** (natywny protokół i skala Retina) oraz **Terminal.app** (fallback półbloków + tekstowe nazwy emotek);
+  - **niezweryfikowane:** Ghostty, Kitty, WezTerm, foot i tmux (wymaga `allow-passthrough on`) — wsparcie wynika wyłącznie z automatycznego wykrywania w `ratatui-image`;
+  - brak CI na `macos-latest` i `ubuntu-latest`.
