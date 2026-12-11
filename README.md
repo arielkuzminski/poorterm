@@ -6,7 +6,7 @@ odznaki i podglądy linków — przy zużyciu RAM rzędu kilkudziesięciu MB.
 
 ## Wymagania
 
-- **Rust ≥ 1.85** (edycja 2024)
+- **Rust ≥ 1.88** (edycja 2024)
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`); zalecany terminal z grafiką: **Ghostty**, **Kitty**, **WezTerm** lub **iTerm2** (`Terminal.app` używa trybu półbloków i nazw tekstowych emotek).
 - **Linux:** kompilator C (`build-essential` / `gcc`) oraz `xdg-open` (pakiet `xdg-utils`) do otwierania linków; zalecane terminale: **Ghostty**, **Kitty**, **WezTerm**, **foot**, **Konsole**.
 - **WSL2 / Windows:** Windows Terminal ≥ 1.22 (Sixel).
