@@ -8,8 +8,9 @@ use crate::{
     emotes::EmoteSet,
     media::{FontSize, thumb_cells},
     model::{Message, MessageState, Timeline},
+    net::host_allowed,
     poorchat::tags::{Attachment, AttachmentKind, Embed},
-    text::{Inline, TextStyle, irc_color_rgb, tokenize},
+    text::{Inline, TextStyle, irc_color_rgb, nick_eq, plain_text, strip_controls, tokenize},
 };
 
 /// Najwyżej tyle wierszy zajmuje miniatura.
@@ -30,10 +31,12 @@ pub enum RowSpan {
 pub struct VisualRow {
     pub msg_id: Option<String>,
     pub msg_index: usize,
+    /// Wiersz należy do wiadomości skierowanej do aktualnego użytkownika (wzmianka lub odpowiedź).
+    pub highlighted: bool,
     pub spans: Vec<RowSpan>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutOpts {
     pub width: u16,
     pub font: FontSize,
@@ -41,16 +44,23 @@ pub struct LayoutOpts {
     pub emotes_as_images: bool,
 }
 
-/// Klucz unieważniający cache układu.
-#[derive(Clone, Debug, PartialEq)]
+/// Klucz unieważniający cache układu. Porównywany bez klonowania: `my_nick` jest kopiowany
+/// tylko przy przebudowie.
+#[derive(Clone, Debug)]
 struct Signature {
-    len: usize,
-    revs: u64,
+    revision: u64,
     opts: LayoutOpts,
     egen: u64,
+    my_nick: String,
 }
 
-/// Cache całej listy wierszy; przebudowa tylko po zmianie wiadomości, szerokości lub emotek.
+impl Signature {
+    fn matches(&self, revision: u64, opts: &LayoutOpts, egen: u64, my_nick: &str) -> bool {
+        self.revision == revision && self.egen == egen && self.opts == *opts && self.my_nick == my_nick
+    }
+}
+
+/// Cache całej listy wierszy; przebudowa tylko po zmianie wiadomości, szerokości, nicka lub emotek.
 #[derive(Default)]
 pub struct LayoutCache {
     rows: Vec<VisualRow>,
@@ -63,14 +73,19 @@ impl LayoutCache {
         Self::default()
     }
 
-    pub fn rows(&mut self, timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts) -> &[VisualRow] {
-        let revs = timeline
-            .iter()
-            .fold(0u64, |acc, m| acc.wrapping_mul(31).wrapping_add(m.rev).wrapping_add(m.id.is_some() as u64));
-        let sig = Signature { len: timeline.len(), revs, opts: opts.clone(), egen: emotes.generation() };
-        if self.signature.as_ref() != Some(&sig) {
-            self.rows = build_rows(timeline, emotes, opts);
-            self.signature = Some(sig);
+    pub fn rows(
+        &mut self,
+        timeline: &Timeline,
+        emotes: &EmoteSet,
+        opts: &LayoutOpts,
+        my_nick: &str,
+    ) -> &[VisualRow] {
+        let revision = timeline.revision();
+        let egen = emotes.generation();
+        let fresh = self.signature.as_ref().is_some_and(|s| s.matches(revision, opts, egen, my_nick));
+        if !fresh {
+            self.rows = build_rows(timeline, emotes, opts, my_nick);
+            self.signature = Some(Signature { revision, opts: *opts, egen, my_nick: my_nick.to_string() });
             self.rebuilds += 1;
         }
         &self.rows
@@ -82,7 +97,7 @@ impl LayoutCache {
     }
 }
 
-fn build_rows(timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts) -> Vec<VisualRow> {
+fn build_rows(timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts, my_nick: &str) -> Vec<VisualRow> {
     let mut out = Vec::new();
     let mut prev: Option<(&str, i64)> = None;
     for (index, m) in timeline.iter().enumerate() {
@@ -93,9 +108,53 @@ fn build_rows(timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts) -> Vec<
             None => false,
         };
         prev = Some((m.nick.as_str(), m.time.timestamp()));
-        out.extend(layout_message(m, index, continuation, emotes, opts));
+        out.extend(layout_message(m, index, continuation, emotes, opts, my_nick));
     }
     out
+}
+
+/// Czy tekst zawiera wzmiankę `my_nick` na granicach słowa (bez rozróżniania wielkości liter).
+pub fn mentions_nick(text: &str, my_nick: &str) -> bool {
+    if my_nick.is_empty() {
+        return false;
+    }
+    let needle = my_nick.to_lowercase();
+    // Tylko zwykły tekst: adresy i emotki (np. `https://x.pl/Wotan91`) nie są wzmiankami.
+    for token in tokenize(text, &EmoteSet::new()) {
+        let Inline::Text { text: segment, .. } = token else { continue };
+        let hay = segment.to_lowercase();
+        let mut from = 0;
+        while let Some(rel) = hay[from..].find(&needle) {
+            let start = from + rel;
+            let end = start + needle.len();
+            let before_ok = hay[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let after_ok = hay[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            if before_ok && after_ok {
+                return true;
+            }
+            from = start + hay[start..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    false
+}
+
+/// Czy wiadomość od innej osoby jest skierowana do aktualnego użytkownika (odpowiedź lub wzmianka).
+pub fn is_addressed_to(m: &Message, my_nick: &str) -> bool {
+    if my_nick.is_empty() || nick_eq(&m.nick, my_nick) {
+        return false;
+    }
+    let reply_to_me = m
+        .reply
+        .as_ref()
+        .and_then(|r| r.nick.as_deref())
+        .is_some_and(|n| nick_eq(n, my_nick));
+    reply_to_me || mentions_nick(&m.text, my_nick)
 }
 
 /// Kawałek treści przed zawinięciem.
@@ -117,6 +176,9 @@ fn style_of(ts: TextStyle, base: Style) -> Style {
     }
     if ts.underline {
         s = s.add_modifier(Modifier::UNDERLINED);
+    }
+    if ts.strikethrough {
+        s = s.add_modifier(Modifier::CROSSED_OUT);
     }
     if let Some(fg) = ts.fg {
         let (r, g, b) = irc_color_rgb(fg);
@@ -152,30 +214,62 @@ fn push_text_pieces(out: &mut Vec<Piece>, text: &str, style: Style) {
     flush(&mut word, out);
 }
 
+/// Jasny niebieski kolor linków o wysokim kontraście na ciemnym tle (zamiast ciemnego ANSI Blue).
+const LINK_COLOR: Color = Color::Rgb(110, 185, 255);
+
 /// Tekst wiadomości → kawałki (z emotkami, adresami i spoilerami).
 fn message_pieces(m: &Message, emotes: &EmoteSet, opts: &LayoutOpts, base: Style) -> Vec<Piece> {
     let mut out = Vec::new();
     for token in tokenize(&m.text, emotes) {
         match token {
             Inline::Text { text, style } => {
-                if style.spoiler {
-                    let hidden: String = text.chars().filter(|c| *c != '\n').map(|_| '█').collect();
-                    push_text_pieces(&mut out, &hidden, style_of(style, base));
+                if style.spoiler && !m.spoiler_revealed {
+                    push_text_pieces(&mut out, &mask_by_width(&text), style_of(style, base));
                 } else {
-                    push_text_pieces(&mut out, &text, style_of(style, base));
+                    push_text_pieces(&mut out, &text, style_of(spoiler_cleared(style), base));
                 }
             }
             Inline::Url { url, style } => {
-                let link = style_of(style, base).fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
-                out.push(Piece::Word(url, link));
-            }
-            Inline::Emote { name, file } => {
-                if opts.emotes_as_images {
-                    out.push(Piece::Emote { file, name });
+                if style.spoiler && !m.spoiler_revealed {
+                    out.push(Piece::Word(mask_by_width(&url), style_of(style, base)));
                 } else {
-                    out.push(Piece::Word(name, base));
+                    let link = style_of(spoiler_cleared(style), base)
+                        .fg(LINK_COLOR)
+                        .add_modifier(Modifier::UNDERLINED);
+                    out.push(Piece::Word(url, link));
                 }
             }
+            Inline::Emote { name, file, style } => {
+                if style.spoiler && !m.spoiler_revealed {
+                    out.push(Piece::Word(mask_by_width(&name), style_of(style, base)));
+                } else if opts.emotes_as_images {
+                    out.push(Piece::Emote { file, name });
+                } else {
+                    out.push(Piece::Word(name, style_of(spoiler_cleared(style), base)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Odsłonięty spoiler traci kolory `14,14` (szary na szarym); zostaje lekki wyróżnik (kursywa).
+fn spoiler_cleared(mut style: TextStyle) -> TextStyle {
+    if style.spoiler {
+        style.fg = None;
+        style.bg = None;
+        style.italic = true;
+    }
+    style
+}
+
+/// Zastępuje tekst blokami `█` o tej samej szerokości w kolumnach (znak szeroki = 2 bloki,
+/// znak zerowej szerokości pomijany). `█` (U+2588) ma szerokość 1 jak w `Wrap::put_char`.
+fn mask_by_width(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().filter(|c| *c != '\n') {
+        for _ in 0..UnicodeWidthChar::width(c).unwrap_or(0) {
+            out.push('█');
         }
     }
     out
@@ -311,6 +405,38 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// Minimalna postrzegana jasność (Rec.709, 0–255) gwarantująca czytelność nicka na ciemnym tle.
+const MIN_NICK_LUMA: f64 = 105.0;
+
+fn perceived_luma((r, g, b): (u8, u8, u8)) -> f64 {
+    0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+}
+
+/// Rozjaśnia zbyt ciemne kolory nicków (np. ciemna czerwień, czysty niebieski, czerń),
+/// zachowując odcień i nie zmieniając już jasnych kolorów.
+pub fn ensure_nick_contrast((r, g, b): (u8, u8, u8)) -> (u8, u8, u8) {
+    let luma = perceived_luma((r, g, b));
+    if luma >= MIN_NICK_LUMA {
+        return (r, g, b);
+    }
+    let max_ch = r.max(g).max(b);
+    let (mut rf, mut gf, mut bf) = (f64::from(r), f64::from(g), f64::from(b));
+    if max_ch > 0 && luma > 0.0 {
+        let scale = (MIN_NICK_LUMA / luma).min(255.0 / f64::from(max_ch));
+        rf = (rf * scale).min(255.0);
+        gf = (gf * scale).min(255.0);
+        bf = (bf * scale).min(255.0);
+    }
+    let scaled_luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+    if scaled_luma < MIN_NICK_LUMA {
+        let t = ((MIN_NICK_LUMA - scaled_luma) / (255.0 - scaled_luma)).clamp(0.0, 1.0);
+        rf += (255.0 - rf) * t;
+        gf += (255.0 - gf) * t;
+        bf += (255.0 - bf) * t;
+    }
+    (rf.round() as u8, gf.round() as u8, bf.round() as u8)
+}
+
 fn gray() -> Style {
     Style::default().fg(Color::DarkGray)
 }
@@ -319,31 +445,53 @@ fn gray() -> Style {
 fn card_lines(provider: Option<&str>, title: Option<&str>, description: Option<&str>) -> Vec<(String, Style)> {
     let mut out = Vec::new();
     if let Some(p) = provider {
-        out.push((p.to_string(), gray()));
+        out.push((strip_controls(p), gray()));
     }
     if let Some(t) = title {
-        out.push((t.to_string(), Style::default().add_modifier(Modifier::BOLD)));
+        out.push((strip_controls(t), Style::default().add_modifier(Modifier::BOLD)));
     }
     if let Some(d) = description {
-        out.push((d.to_string(), gray()));
+        out.push((strip_controls(d), gray()));
     }
     out
 }
 
 fn embed_card(e: &Embed) -> Vec<(String, Style)> {
-    card_lines(e.provider.as_deref(), e.title.as_deref(), e.description.as_deref())
+    let mut lines = card_lines(e.provider.as_deref(), e.title.as_deref(), e.description.as_deref());
+    if let Some(q) = &e.quoted {
+        let who = q.user_name.as_deref().map(strip_controls).unwrap_or_default();
+        lines.push((format!("↩ {who}: {}", plain_text(&q.text)), gray()));
+    }
+    lines
 }
 
 fn attachment_card(a: &Attachment) -> Vec<(String, Style)> {
-    vec![(format!("[{}] {}", kind_label(&a.kind), a.name), gray())]
+    vec![(format!("[{}] {}", kind_label(&a.kind), strip_controls(&a.name)), gray())]
 }
 
 fn kind_label(kind: &AttachmentKind) -> &'static str {
     match kind {
         AttachmentKind::Image => "obraz",
         AttachmentKind::Video => "wideo",
+        AttachmentKind::Audio => "audio",
         AttachmentKind::File => "plik",
     }
+}
+
+/// Prefiks kluczy wiadomości bez `id` i `label`; znak sterujący nie może przyjść z serwera.
+pub const SYNTHETIC_KEY_PREFIX: char = '\u{1}';
+
+/// Klucz kotwicy przewijania: `id`, `label`, a dla wiadomości bez obu (np. lokalne) stabilny
+/// skrót z czasu, nicka i treści. Nie zależy od indeksu, więc przycięcie osi czasu albo
+/// dołożenie starszej historii nie przesuwa kotwicy; identyczne duplikaty kotwiczą się na pierwszym.
+pub fn message_key(m: &Message) -> String {
+    if let Some(key) = m.id.as_ref().or(m.label.as_ref()) {
+        return key.clone();
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (m.time.timestamp_nanos_opt(), &m.nick, &m.text, m.is_notice).hash(&mut h);
+    format!("{SYNTHETIC_KEY_PREFIX}{:016x}", h.finish())
 }
 
 /// Wszystkie wiersze jednej wiadomości (cytat, treść, miniatury z kartami).
@@ -353,15 +501,18 @@ pub fn layout_message(
     continuation: bool,
     emotes: &EmoteSet,
     opts: &LayoutOpts,
+    my_nick: &str,
 ) -> Vec<VisualRow> {
     let width = opts.width.max(4);
     let pending = matches!(m.state, MessageState::Pending { .. });
+    let is_own = !my_nick.is_empty() && nick_eq(&m.nick, my_nick);
+    let highlighted = is_addressed_to(m, my_nick);
     let base = if pending { gray() } else { Style::default() };
-    let msg_id = m.id.clone().or_else(|| m.label.clone());
+    let msg_id = Some(message_key(m));
     let mut rows: Vec<VisualRow> = Vec::new();
     let push_rows = |rows: &mut Vec<VisualRow>, spans: Vec<Vec<RowSpan>>| {
         for spans in spans {
-            rows.push(VisualRow { msg_id: msg_id.clone(), msg_index, spans });
+            rows.push(VisualRow { msg_id: msg_id.clone(), msg_index, highlighted, spans });
         }
     };
 
@@ -370,14 +521,14 @@ pub fn layout_message(
         let text = if reply.deleted {
             String::from("↩ [usunięta]")
         } else {
-            let who = reply.nick.clone().unwrap_or_default();
-            truncate_width(&format!("↩ {who}: {}", reply.text.replace('\n', " ")), usize::from(width))
+            let who = reply.nick.as_deref().map(strip_controls).unwrap_or_default();
+            truncate_width(&format!("↩ {who}: {}", plain_text(&reply.text)), usize::from(width))
         };
         let spans = vec![RowSpan::Text { x: 0, text, style: gray() }];
-        rows.push(VisualRow { msg_id: msg_id.clone(), msg_index, spans });
+        rows.push(VisualRow { msg_id: msg_id.clone(), msg_index, highlighted, spans });
     }
 
-    // Nagłówek: czas, odznaki i nick, albo `›` przy kolejnej wiadomości tego autora.
+    // Nagłówek: czas, odznaki i nick (podkreślony dla aktualnego użytkownika), albo `›`.
     let mut wrap = Wrap::new(width);
     wrap.line_start = 0;
     wrap.x = 0;
@@ -385,18 +536,30 @@ pub fn layout_message(
     wrap.put_word(&time, gray());
     wrap.put_space(base);
     if continuation {
-        wrap.put_word("›", gray());
+        let marker_style = if is_own { gray().add_modifier(Modifier::UNDERLINED) } else { gray() };
+        wrap.put_word("›", marker_style);
         wrap.put_space(base);
     } else {
         for (text, style) in crate::ui::badges::badge_spans(&m.badges) {
             wrap.put_word(&text, style);
             wrap.put_space(base);
         }
-        let nick_style = match m.color {
-            Some((r, g, b)) => Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
+        let mut nick_style = match m.color {
+            Some(rgb) => {
+                let (r, g, b) = ensure_nick_contrast(rgb);
+                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD)
+            }
             None => Style::default().add_modifier(Modifier::BOLD),
         };
-        wrap.put_word(&format!("{}:", m.nick), if pending { base } else { nick_style });
+        if is_own {
+            nick_style = nick_style.add_modifier(Modifier::UNDERLINED);
+        }
+        let effective = if pending {
+            if is_own { base.add_modifier(Modifier::UNDERLINED) } else { base }
+        } else {
+            nick_style
+        };
+        wrap.put_word(&format!("{}:", strip_controls(&m.nick)), effective);
         wrap.put_space(base);
     }
     wrap.line_start = INDENT;
@@ -413,15 +576,16 @@ pub fn layout_message(
     type Block = (Option<(String, u32, u32)>, Vec<(String, Style)>);
     let mut blocks: Vec<Block> = Vec::new();
     for a in &m.attachments {
+        let hidden_spoiler = a.name.starts_with("SPOILER_") && !m.spoiler_revealed;
         match (&a.kind, &a.image) {
-            (AttachmentKind::Image, Some(img)) if !a.name.starts_with("SPOILER_") => {
+            (AttachmentKind::Image, Some(img)) if !hidden_spoiler => {
                 blocks.push((Some((img.best_url().to_string(), img.width, img.height)), attachment_card(a)));
             }
             _ => {
-                let label = if a.name.starts_with("SPOILER_") {
+                let label = if hidden_spoiler {
                     String::from("[spoiler]")
                 } else {
-                    format!("[{}] {} ({})", kind_label(&a.kind), a.name, format_size(a.size))
+                    format!("[{}] {} ({})", kind_label(&a.kind), strip_controls(&a.name), format_size(a.size))
                 };
                 blocks.push((None, vec![(label, gray())]));
             }
@@ -433,7 +597,8 @@ pub fn layout_message(
     }
     for (image, card) in blocks {
         match image {
-            Some((url, w, h)) if opts.images && w > 0 && h > 0 => {
+            Some((url, w, h)) if opts.images && host_allowed(&url) => {
+                let (w, h) = if w > 0 && h > 0 { (w, h) } else { (320, 180) };
                 let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
                 let (cols, rows_n) = thumb_cells(w, h, opts.font, MAX_THUMB_ROWS, max_cols);
                 let card_x = INDENT + cols + 2;
@@ -504,6 +669,7 @@ mod tests {
             embeds: vec![],
             state: MessageState::Confirmed,
             is_notice: false,
+            spoiler_revealed: false,
             rev: 0,
         }
     }
@@ -546,7 +712,7 @@ mod tests {
 
     #[test]
     fn simple_message_row() {
-        let rows = layout_message(&base_msg("hej"), 0, false, &EmoteSet::new(), &opts(60));
+        let rows = layout_message(&base_msg("hej"), 0, false, &EmoteSet::new(), &opts(60), "");
         assert_eq!(rows.len(), 1);
         let text = text_of(&rows).remove(0);
         assert!(text.contains("nick1:"), "{text}");
@@ -555,7 +721,7 @@ mod tests {
 
     #[test]
     fn continuation_uses_marker() {
-        let rows = layout_message(&base_msg("dalej"), 0, true, &EmoteSet::new(), &opts(60));
+        let rows = layout_message(&base_msg("dalej"), 0, true, &EmoteSet::new(), &opts(60), "");
         let text = text_of(&rows).remove(0);
         assert!(text.contains('›'));
         assert!(!text.contains("nick1"));
@@ -570,7 +736,7 @@ mod tests {
             text: "bardzo długi cytat, który na pewno się nie zmieści w jednym wierszu".into(),
             deleted: false,
         });
-        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(30));
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(30), "");
         let quote = text_of(&rows).remove(0);
         assert!(quote.starts_with("↩ nick2:"));
         assert!(quote.ends_with('…'));
@@ -580,7 +746,7 @@ mod tests {
     #[test]
     fn emote_is_two_columns() {
         let set = set_with(&["Kappa"]);
-        let rows = layout_message(&base_msg("a Kappa b"), 0, false, &set, &opts(60));
+        let rows = layout_message(&base_msg("a Kappa b"), 0, false, &set, &opts(60), "");
         let has_emote = rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Emote { file, .. } if file == "Kappa.png"));
         assert!(has_emote);
     }
@@ -588,7 +754,7 @@ mod tests {
     #[test]
     fn wraps_with_indent() {
         let text = "słowo ".repeat(20);
-        let rows = layout_message(&base_msg(text.trim()), 0, false, &EmoteSet::new(), &opts(30));
+        let rows = layout_message(&base_msg(text.trim()), 0, false, &EmoteSet::new(), &opts(30), "");
         assert!(rows.len() > 2);
         for r in &rows[1..] {
             if let Some(RowSpan::Text { x, .. }) = r.spans.first() {
@@ -605,7 +771,7 @@ mod tests {
         let set = set_with(&refs);
         let spam: String = names.iter().map(|n| format!("{n} ")).collect::<String>() + &long_word + " żółw 😀😀 漢字漢字";
         for width in [20u16, 37, 80] {
-            let rows = layout_message(&base_msg(&spam), 0, false, &set, &opts(width));
+            let rows = layout_message(&base_msg(&spam), 0, false, &set, &opts(width), "");
             assert!(width_ok(&rows, width), "szerokość {width}");
         }
     }
@@ -628,9 +794,10 @@ mod tests {
             }),
             player_url: None,
             video_url: None,
+            audio_url: None,
             quoted: None,
         }];
-        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
         let blocks: Vec<&RowSpan> = rows.iter().flat_map(|r| &r.spans).filter(|s| matches!(s, RowSpan::Block { .. })).collect();
         assert!(!blocks.is_empty());
         assert!(blocks.len() <= usize::from(MAX_THUMB_ROWS));
@@ -649,7 +816,7 @@ mod tests {
             url: "https://cdn.poorchat.net/u".into(),
             image: None,
         }];
-        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
         assert!(text_of(&rows).iter().any(|t| t.contains("[plik] utwor.mid (1,2 kB)")));
     }
 
@@ -657,10 +824,10 @@ mod tests {
     fn pending_is_grey_failed_marked() {
         let mut m = base_msg("test");
         m.state = MessageState::Failed;
-        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
         assert!(text_of(&rows).iter().any(|t| t.contains("(nie wysłano)")));
         m.state = MessageState::Pending { sent: std::time::Instant::now() };
-        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
         let grey = rows
             .iter()
             .flat_map(|r| &r.spans)
@@ -669,28 +836,269 @@ mod tests {
     }
 
     #[test]
-    fn spoiler_hidden() {
-        let m = base_msg("\x0314,14tajna\x03");
-        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80));
+    fn spoiler_hidden_and_revealed() {
+        let mut m = base_msg("\x0314,14tajna\x03");
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
         let text = text_of(&rows).remove(0);
         assert!(text.contains("█████"), "{text}");
         assert!(!text.contains("tajna"));
+        m.spoiler_revealed = true;
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
+        let text = text_of(&rows).remove(0);
+        assert!(text.contains("tajna"), "{text}");
     }
 
     #[test]
-    fn cache_reuses_until_rev_changes() {
+    fn embed_quoted_message_renders_in_card() {
+        let mut m = base_msg("");
+        m.embeds = vec![Embed {
+            kind: "message".into(),
+            url: "https://poorchat.net/m/1".into(),
+            title: None,
+            description: None,
+            provider: None,
+            color: None,
+            image: None,
+            player_url: None,
+            video_url: None,
+            audio_url: None,
+            quoted: Some(crate::poorchat::tags::QuotedMessage {
+                user_name: Some("nick9".into()),
+                text: "stara treść".into(),
+            }),
+        }];
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
+        assert!(text_of(&rows).iter().any(|t| t.contains("↩ nick9: stara treść")));
+    }
+
+    #[test]
+    fn own_message_underlines_nick_and_is_not_mention_highlighted() {
+        let mut m = base_msg("hej Wotan91");
+        m.nick = "Wotan91".into();
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "wotan91");
+        assert!(!rows[0].highlighted);
+        let underlined = rows[0].spans.iter().any(|s| {
+            matches!(s, RowSpan::Text { text, style, .. }
+                if text == "Wotan91:" && style.add_modifier.contains(Modifier::UNDERLINED))
+        });
+        assert!(underlined, "własny nick powinien być podkreślony");
+    }
+
+    #[test]
+    fn mention_and_reply_to_me_are_highlighted() {
+        let m_mention = base_msg("hej @wotan91, patrz!");
+        assert!(is_addressed_to(&m_mention, "Wotan91"));
+        let rows = layout_message(&m_mention, 0, false, &EmoteSet::new(), &opts(80), "Wotan91");
+        assert!(rows.iter().all(|r| r.highlighted));
+
+        let m_color = base_msg("\x0304Wotan91\x0f: halo");
+        assert!(is_addressed_to(&m_color, "Wotan91"));
+
+        let m_partial = base_msg("hej SuperWotan91 i Wotan91_bot oraz Wotan912");
+        assert!(!is_addressed_to(&m_partial, "Wotan91"));
+
+        let mut m_reply = base_msg("zgadzam się");
+        m_reply.reply = Some(ReplyRef {
+            id: "r1".into(),
+            nick: Some("Wotan91".into()),
+            text: "moja wiadomość".into(),
+            deleted: false,
+        });
+        let rows = layout_message(&m_reply, 0, false, &EmoteSet::new(), &opts(80), "Wotan91");
+        assert!(rows.len() == 2 && rows.iter().all(|r| r.highlighted));
+    }
+
+    #[test]
+    fn cache_reuses_until_rev_or_nick_changes() {
         let mut tl = Timeline::new();
         tl.push(base_msg("a"));
         let set = EmoteSet::new();
         let mut cache = LayoutCache::new();
-        cache.rows(&tl, &set, &opts(40));
-        cache.rows(&tl, &set, &opts(40));
+        cache.rows(&tl, &set, &opts(40), "");
+        cache.rows(&tl, &set, &opts(40), "");
         assert_eq!(cache.rebuilds(), 1);
         tl.get_mut("m1").unwrap().touch();
-        cache.rows(&tl, &set, &opts(40));
+        cache.rows(&tl, &set, &opts(40), "");
         assert_eq!(cache.rebuilds(), 2);
-        cache.rows(&tl, &set, &opts(41));
+        cache.rows(&tl, &set, &opts(41), "");
         assert_eq!(cache.rebuilds(), 3);
+        cache.rows(&tl, &set, &opts(41), "Wotan91");
+        assert_eq!(cache.rebuilds(), 4);
+    }
+
+    #[test]
+    fn dark_nick_colors_are_brightened_for_contrast() {
+        for dark in [(0, 0, 0), (80, 0, 0), (0, 0, 255), (20, 20, 20), (60, 10, 80)] {
+            let fixed = ensure_nick_contrast(dark);
+            assert!(
+                perceived_luma(fixed) >= MIN_NICK_LUMA - 1.0,
+                "{dark:?} -> {fixed:?} (luma={})",
+                perceived_luma(fixed)
+            );
+        }
+        // Ciemna czerwień zachowuje czerwony odcień (R > G, B).
+        let red = ensure_nick_contrast((90, 0, 0));
+        assert!(red.0 > red.1 && red.0 > red.2, "{red:?}");
+        // Już jasne kolory pozostają bez zmian.
+        assert_eq!(ensure_nick_contrast((0, 255, 0)), (0, 255, 0));
+        assert_eq!(ensure_nick_contrast((255, 220, 80)), (255, 220, 80));
+    }
+
+
+    fn text_spans(rows: &[VisualRow]) -> Vec<(String, Style)> {
+        rows.iter()
+            .flat_map(|r| &r.spans)
+            .filter_map(|s| match s {
+                RowSpan::Text { text, style, .. } => Some((text.clone(), *style)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn revealed_spoiler_is_not_grey_on_grey() {
+        let mut m = base_msg("\x0314,14tajna\x03");
+        let hidden = text_spans(&layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), ""));
+        let (_, s) = hidden.iter().find(|(t, _)| t.contains('█')).unwrap();
+        assert_eq!(s.fg, s.bg, "ukryty spoiler: blok w kolorze tła");
+        m.spoiler_revealed = true;
+        let shown = text_spans(&layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), ""));
+        let (_, s) = shown.iter().find(|(t, _)| t.contains("tajna")).unwrap();
+        assert!(s.fg.is_none() && s.bg.is_none(), "odsłonięty spoiler wraca do kolorów bazowych: {s:?}");
+        assert!(s.add_modifier.contains(Modifier::ITALIC));
+        assert_ne!(s.fg, Some(Color::Rgb(0x7F, 0x7F, 0x7F)));
+        assert_ne!(s.bg, Some(Color::Rgb(0x7F, 0x7F, 0x7F)));
+    }
+
+    #[test]
+    fn spoiler_masks_urls_and_emotes() {
+        let set = set_with(&["Kappa"]);
+        let mut m = base_msg("\x0314,14https://x.pl/sekret Kappa\x03");
+        let rows = layout_message(&m, 0, false, &set, &opts(80), "");
+        let joined = text_of(&rows).join(" ");
+        assert!(!joined.contains("sekret") && !joined.contains("Kappa"), "{joined}");
+        assert!(!rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Emote { .. })));
+        // Zamaskowany adres nie jest podkreślonym linkiem.
+        let spans = text_spans(&rows);
+        assert!(spans.iter().all(|(_, s)| !s.add_modifier.contains(Modifier::UNDERLINED)));
+        m.spoiler_revealed = true;
+        let rows = layout_message(&m, 0, false, &set, &opts(80), "");
+        assert!(text_of(&rows).join(" ").contains("https://x.pl/sekret"));
+        assert!(rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Emote { .. })));
+    }
+
+    #[test]
+    fn spoiler_mask_keeps_display_width() {
+        let m = base_msg("\x0314,14漢字 żółw 👍\x03");
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "");
+        let masked: String = text_spans(&rows)
+            .into_iter()
+            .filter(|(t, _)| t.contains('█'))
+            .map(|(t, _)| t)
+            .collect();
+        let original = "漢字 żółw 👍";
+        assert_eq!(UnicodeWidthStr::width(masked.as_str()), UnicodeWidthStr::width(original));
+        assert!(width_ok(&rows, 80));
+    }
+
+    #[test]
+    fn cache_updates_after_timeline_cap() {
+        let mut tl = Timeline::new();
+        for i in 0..crate::model::timeline::TIMELINE_CAP {
+            let mut m = base_msg(&format!("t{i}"));
+            m.id = Some(format!("m{i}"));
+            tl.push(m);
+        }
+        let set = EmoteSet::new();
+        let mut cache = LayoutCache::new();
+        cache.rows(&tl, &set, &opts(40), "");
+        let mut last = base_msg("NOWA-OSTATNIA");
+        last.id = Some("m-last".into());
+        tl.push(last);
+        assert_eq!(tl.len(), crate::model::timeline::TIMELINE_CAP);
+        let rows = cache.rows(&tl, &set, &opts(40), "");
+        assert!(text_of(rows).last().unwrap().contains("NOWA-OSTATNIA"));
+        assert_eq!(cache.rebuilds(), 2);
+    }
+
+    #[test]
+    fn mentions_ignore_urls_and_partial_words() {
+        assert!(!mentions_nick("zobacz https://x.pl/Wotan91/profil", "Wotan91"));
+        assert!(mentions_nick("zobacz https://x.pl/a i Wotan91!", "Wotan91"));
+        assert!(!mentions_nick("superWotan91", "Wotan91"));
+        // Wielkość liter nie ma znaczenia także dla polskich liter.
+        assert!(mentions_nick("hej żółw", "Żółw"));
+        let mut m = base_msg("hej");
+        m.nick = "żółw".into();
+        assert!(!is_addressed_to(&m, "Żółw"), "własna wiadomość mimo różnicy wielkości Ż/ż");
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(80), "Żółw");
+        assert!(rows[0].spans.iter().any(|s| matches!(s, RowSpan::Text { style, text, .. }
+            if text == "żółw:" && style.add_modifier.contains(Modifier::UNDERLINED))));
+    }
+
+    #[test]
+    fn reply_quote_has_no_color_digits() {
+        let mut m = base_msg("odp");
+        m.reply = Some(ReplyRef {
+            id: "x".into(),
+            nick: Some("nick2".into()),
+            text: "\x0304czerwony\x0f tekst".into(),
+            deleted: false,
+        });
+        let rows = layout_message(&m, 0, false, &EmoteSet::new(), &opts(60), "");
+        assert_eq!(text_of(&rows).remove(0), "↩ nick2: czerwony tekst");
+    }
+
+    #[test]
+    fn keyless_message_gets_stable_synthetic_key() {
+        let mut m = base_msg("lokalna");
+        m.id = None;
+        let a = layout_message(&m, 0, false, &EmoteSet::new(), &opts(60), "");
+        let b = layout_message(&m, 7, false, &EmoteSet::new(), &opts(60), "");
+        let key = a[0].msg_id.clone().unwrap();
+        assert!(key.starts_with(SYNTHETIC_KEY_PREFIX));
+        assert_eq!(b[0].msg_id.as_deref(), Some(key.as_str()), "klucz nie zależy od indeksu");
+    }
+
+    #[test]
+    fn keyless_messages_get_distinct_keys_that_survive_trim() {
+        use crate::model::timeline::TIMELINE_CAP;
+        let keyless = |i: usize| {
+            let mut m = base_msg(&format!("lokalna {i}"));
+            m.id = None;
+            m.time = Utc.timestamp_opt(1_700_000_000 + i as i64, 0).unwrap();
+            m
+        };
+        // Różne wiadomości (czas, treść, nick, notice) dostają różne klucze.
+        let mut keys = std::collections::HashSet::new();
+        for i in 0..50 {
+            assert!(keys.insert(message_key(&keyless(i))), "kolizja klucza dla {i}");
+        }
+        let mut other_nick = keyless(0);
+        other_nick.nick = "inny".into();
+        let mut notice = keyless(0);
+        notice.is_notice = true;
+        assert_ne!(message_key(&other_nick), message_key(&keyless(0)));
+        assert_ne!(message_key(&notice), message_key(&keyless(0)));
+
+        // Klucz wiersza ostatniej wiadomości przetrwa przycięcie osi czasu (zmienia się indeks, nie klucz).
+        let mut tl = Timeline::new();
+        for i in 0..TIMELINE_CAP {
+            tl.push(keyless(i));
+        }
+        let set = EmoteSet::new();
+        let mut cache = LayoutCache::new();
+        let key_of = |rows: &[VisualRow], text: &str| {
+            rows.iter()
+                .find(|r| r.spans.iter().any(|s| matches!(s, RowSpan::Text { text: t, .. } if t.contains(text))))
+                .and_then(|r| r.msg_id.clone())
+        };
+        let before = key_of(cache.rows(&tl, &set, &opts(60), ""), &format!("lokalna {}", TIMELINE_CAP - 1)).unwrap();
+        assert!(before.starts_with(SYNTHETIC_KEY_PREFIX));
+        tl.push(keyless(TIMELINE_CAP));
+        assert_eq!(tl.len(), TIMELINE_CAP, "najstarsza wiadomość została przycięta");
+        let after = key_of(cache.rows(&tl, &set, &opts(60), ""), &format!("lokalna {}", TIMELINE_CAP - 1)).unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]

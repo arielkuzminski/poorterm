@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use serde_json::json;
 
 use crate::{
@@ -29,11 +29,27 @@ pub fn save_secret(path: &Path, value: &str) -> io::Result<()> {
         fs::create_dir_all(parent)?;
         set_mode(parent, 0o700);
     }
-    let mut file = open_private(path)?;
+    // Zapis do pliku tymczasowego (tryb 600 ustawiany na uchwycie PRZED zapisem treści), potem atomowy rename.
+    let tmp = tmp_path(path);
+    let _ = fs::remove_file(&tmp);
+    let result = write_private(&tmp, value).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Plik tymczasowy w tym samym katalogu (rename musi zostać na jednym systemie plików).
+fn tmp_path(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+fn write_private(tmp: &Path, value: &str) -> io::Result<()> {
+    let mut file = open_private(tmp)?;
+    restrict_file(&file)?;
     file.write_all(value.as_bytes())?;
-    file.sync_all().ok();
-    set_mode(path, 0o600);
-    Ok(())
+    file.sync_all()
 }
 
 /// Odczyt sekretu. Odmawia, gdy plik jest czytelny dla grupy lub innych (unix).
@@ -72,15 +88,28 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
+/// Tworzy nowy plik (`create_new`, nie podąża za istniejącym ani za dowiązaniem) z trybem 600 (unix).
 #[cfg(unix)]
 fn open_private(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
 #[cfg(not(unix))]
 fn open_private(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
+    fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// `fchmod 600` na otwartym uchwycie; błąd jest propagowany (unix). Na Windows ACL profilu.
+#[cfg(unix)]
+fn restrict_file(file: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_file: &fs::File) -> io::Result<()> {
+    Ok(())
 }
 
 /// Wynik logowania REST. `Debug` nie pokazuje tokenu (`SecretString`).
@@ -89,10 +118,17 @@ pub enum LoginOutcome {
     Token(SecretString),
     NeedsEmailCode { email: String },
     Rejected,
+    /// 429: za dużo prób; `retry_after` w sekundach z nagłówka `Retry-After` (jeśli jest).
+    RateLimited { retry_after: Option<u64> },
 }
 
 pub fn token_path() -> PathBuf {
     paths::state_dir().join("token")
+}
+
+/// Nagłówek `Retry-After` w sekundach (formę z datą pomijamy).
+fn retry_after_secs(resp: &crate::net::HttpResponse) -> Option<u64> {
+    resp.header("retry-after")?.trim().parse().ok()
 }
 
 /// `POST /api/auth/login {name, password}`: 200 → token, 402 → kod z e-maila, reszta → odrzucone.
@@ -108,6 +144,7 @@ pub fn rest_login(http: &dyn Http, user: &str, password: &str) -> Result<LoginOu
         402 => Ok(LoginOutcome::NeedsEmailCode {
             email: data.get("email").and_then(|e| e.as_str()).unwrap_or("").to_string(),
         }),
+        429 => Ok(LoginOutcome::RateLimited { retry_after: retry_after_secs(&resp) }),
         400..=499 => Ok(LoginOutcome::Rejected),
         s => Err(NetError::Status(s)),
     }
@@ -122,6 +159,7 @@ pub fn verify_email(http: &dyn Http, email: &str, code: &str) -> Result<LoginOut
     match (resp.status, data.get("token").and_then(|t| t.as_str())) {
         (200..=299, Some(token)) => Ok(LoginOutcome::Token(SecretString::from(token.to_string()))),
         (200..=299, None) => Ok(LoginOutcome::Rejected),
+        (429, _) => Ok(LoginOutcome::RateLimited { retry_after: retry_after_secs(&resp) }),
         (400..=499, _) => Ok(LoginOutcome::Rejected),
         (s, _) => Err(NetError::Status(s)),
     }
@@ -132,15 +170,11 @@ pub fn load_token() -> Result<SecretString, SecretError> {
     read_secret(&token_path()).map(SecretString::from)
 }
 
-/// Pomocnik dla wywołujących: wartość tokenu do nagłówka.
-pub fn token_value(token: &SecretString) -> &str {
-    token.expose_secret()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::net::test_support::FakeHttp;
+    use secrecy::ExposeSecret;
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("poorterm-auth-{}-{name}", std::process::id()))
@@ -175,6 +209,47 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn save_secret_tightens_existing_0644_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("existing");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("token");
+        fs::write(&path, "stare").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        save_secret(&path, "nowe").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(read_secret(&path).unwrap(), "nowe");
+        // brak śladów pliku tymczasowego
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_secret_overwrites_and_leaves_no_tmp() {
+        let dir = temp("overwrite");
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("token");
+        save_secret(&path, "a").unwrap();
+        save_secret(&path, "b").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_secret_fails_when_parent_is_a_file() {
+        let dir = temp("badparent");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("plik");
+        fs::write(&blocker, "x").unwrap();
+        assert!(save_secret(&blocker.join("token"), "abc").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn read_secret_missing() {
         assert!(matches!(read_secret(&temp("nie-ma")), Err(SecretError::Missing)));
     }
@@ -201,6 +276,15 @@ mod tests {
     fn rest_login_422_rejected() {
         let http = FakeHttp::new(422, "application/json", br#"{"errors":{"password":["x"]}}"#);
         assert!(matches!(rest_login(&http, "u", "p").unwrap(), LoginOutcome::Rejected));
+    }
+
+    #[test]
+    fn rest_login_429_is_rate_limited_not_rejected() {
+        let http = FakeHttp::new(429, "application/json", b"{}");
+        assert!(matches!(
+            rest_login(&http, "u", "p").unwrap(),
+            LoginOutcome::RateLimited { retry_after: None }
+        ));
     }
 
     #[test]

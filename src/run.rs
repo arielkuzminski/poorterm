@@ -1,39 +1,50 @@
 //! Spięcie całości: autoryzacja na starcie, wątki (IRC, REST, obrazki, wejście) i pętla UI.
 
 use std::{
+    collections::HashSet,
     io::{self, Write},
+    panic::AssertUnwindSafe,
     sync::{Arc, mpsc},
-    thread,
+    thread::{self, ThreadId},
     time::{Duration, Instant},
 };
 
-use crossterm::event::{Event, KeyEventKind};
+use crossterm::{
+    event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+        MouseEventKind,
+    },
+    execute,
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
+};
 use ratatui_image::{
     FontSize,
-    picker::{Picker, ProtocolType},
-    protocol::Protocol,
+    picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions},
 };
-// `FontSize` z ratatui-image służy tylko do ręcznego ustawienia komórki (zapas bez zapytania).
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
     api,
-    auth::{self, LoginOutcome},
-    config::{self, Config},
-    event::{AppEvent, DataEvent, NetEvent},
+    auth::{self, LoginOutcome, SecretError},
+    config::{self, Config, ImageProtocol},
+    event::{AppEvent, DataEvent, ImageError, ImageReady, NetEvent},
     irc::{
-        conn::{self, IrcHandle},
-        session::Auth,
+        conn::{self, IrcHandle, SendError},
+        session::{Auth, Caps},
     },
-    media::{self, ImageStore},
+    media::{self, AnimatedProtocol, EncodeTarget, ImageStore},
     model::{Channel, Message},
-    net::{Http, HttpDone, UreqHttp, cache::DiskCache, fetch_image, pool::{Pool, Priority}},
-    opener,
-    paths,
+    net::{
+        Http, UreqHttp,
+        cache::{DEFAULT_CACHE_LIMIT, DiskCache},
+        NetError, fetch_image,
+        pool::{Pool, Priority},
+    },
+    opener, paths,
     ui::{
         self,
         app::{Action, App, Mode},
-        chat_view::{missing_images, visible_range},
+        chat_view::{missing_images, next_anim_delay, visible_range},
         layout::LayoutOpts,
     },
 };
@@ -46,7 +57,7 @@ pub enum AuthPlan {
     AskPassword,
 }
 
-/// Plan autoryzacji: token z pliku → login i hasło z env (REST) → pytanie o hasło.
+/// Plan autoryzacji: token z pliku → login i hasło z env (REST) → pytanie o hasło (REST + zapis tokenu).
 pub fn plan_auth(token_ok: bool, env_user: Option<String>, env_pass: Option<String>) -> AuthPlan {
     if token_ok {
         AuthPlan::UseToken
@@ -58,11 +69,32 @@ pub fn plan_auth(token_ok: bool, env_user: Option<String>, env_pass: Option<Stri
 }
 
 const IMAGE_WORKERS: usize = 4;
-const THUMB_BUDGET: usize = 8 * 1024 * 1024;
+const THUMB_BUDGET: usize = 16 * 1024 * 1024;
 const MAX_THUMB_ROWS: u16 = 6;
+const MIN_ANIM_TICK: Duration = Duration::from_millis(33);
+const IDLE_TICK: Duration = Duration::from_millis(100);
+
+/// Rodzaj zadania dekodowania i kodowania w wątku `Pool`.
+enum JobKind {
+    Emote { file: String, font: media::FontSize },
+    Thumb { key: String, font: media::FontSize, width: u16 },
+    Full { key: String, font: media::FontSize, max_cols: u16, max_rows: u16 },
+}
+
+impl JobKind {
+    /// Klucz w `inflight` zarezerwowany przez zgłaszającego to zadanie.
+    fn inflight_key(&self) -> String {
+        match self {
+            JobKind::Emote { file, .. } => format!("emote:{file}"),
+            JobKind::Thumb { key, .. } | JobKind::Full { key, .. } => key.clone(),
+        }
+    }
+}
 
 /// Uruchamia całego klienta. `args`: argumenty wiersza poleceń (bez nazwy programu).
 pub fn run(args: Vec<String>) -> Result<(), String> {
+    // Wątek główny zapisujemy przed `ratatui::init()`: tylko on może przywracać terminal przy panice.
+    let main_thread = thread::current().id();
     let config_text = match std::fs::read_to_string(paths::config_dir().join("config.toml")) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -71,39 +103,63 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let config = config::load(&args, config_text.as_deref())?;
     let http: Arc<dyn Http> = Arc::new(UreqHttp::new());
     let cache = Arc::new(DiskCache::new(paths::cache_dir()));
-    let auth = resolve_auth(&config, http.as_ref())?;
+    // Przycinanie cache dyskowego w tle na starcie (nie blokuje uruchomienia).
+    {
+        let cache = Arc::clone(&cache);
+        thread::spawn(move || {
+            let _ = cache.prune(DEFAULT_CACHE_LIMIT);
+        });
+    }
+
+    let (auth, startup_warning) = resolve_auth(&config, http.as_ref())?;
     let token_for_history = match &auth {
-        Auth::Token(t) => Some(t.expose_secret().to_string()),
+        Auth::Token(t) => Some(SecretString::from(t.expose_secret().to_string())),
         Auth::Password { .. } => None,
     };
 
-    let picker = build_picker();
+    let picker = Arc::new(build_picker(config.protocol));
     let cell = picker.font_size();
     let font: media::FontSize = (cell.width, cell.height);
+    let emotes_as_images = picker.protocol_type() != ProtocolType::Halfblocks;
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
     spawn_input_thread(tx.clone());
     let irc: IrcHandle = conn::spawn(auth, config.channel.clone(), tx.clone(), config.irc_log.clone());
-    spawn_history_refresh(Arc::clone(&http), config.channel.clone(), tx.clone());
+    spawn_history_refresh(Arc::clone(&http), Arc::clone(&cache), config.channel.clone(), tx.clone());
 
     let channel = Channel::new(config.channel.clone());
-    let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images: true };
+    let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images };
     let mut app = App::new(channel, opts);
+    if let Some(warning) = startup_warning {
+        app.status = warning;
+    }
     let mut images = ImageStore::new(THUMB_BUDGET);
-    let mut preview: Option<Protocol> = None;
+    let mut preview: Option<AnimatedProtocol> = None;
     let mut ctx = Ctx {
         http,
         cache,
+        picker,
         pool: Pool::new(IMAGE_WORKERS),
         tx,
-        inflight: std::collections::HashSet::new(),
+        inflight: HashSet::new(),
         ready_once: false,
         token: token_for_history,
+        player: config.player,
+        term_size: (80, 24),
         quit_error: None,
     };
 
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &mut app, &mut images, &mut preview, &picker, &mut ctx, &rx, &irc);
+    if let Ok(size) = terminal.size() {
+        ctx.term_size = (size.width, size.height);
+    }
+    install_panic_hook(main_thread, config.mouse);
+    let _ = execute!(io::stdout(), EnableBracketedPaste);
+    if config.mouse {
+        let _ = execute!(io::stdout(), EnableMouseCapture);
+    }
+    let result = event_loop(&mut terminal, &mut app, &mut images, &mut preview, &mut ctx, &rx, &irc);
+    leave_terminal_modes(config.mouse);
     ratatui::restore();
     result?;
     match ctx.quit_error.take() {
@@ -112,66 +168,162 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// Stan pomocniczy pętli: wątki i flagi.
+/// Czy ten wątek może przywracać terminal przy panice: tylko wątek główny. Hook `ratatui::init()`
+/// robi `restore()` w KAŻDYM wątku, więc panika zadania w puli (połknięta przez `catch_unwind`)
+/// zniszczyłaby ekran, a aplikacja działałaby dalej.
+fn should_restore_terminal(current: ThreadId, main: ThreadId) -> bool {
+    current == main
+}
+
+/// Wyłącza tryby terminala włączane przez nas (wklejanie, mysz); resztę robi `ratatui::restore()`.
+fn leave_terminal_modes(mouse: bool) {
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    if mouse {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
+}
+
+/// Zastępuje hook paniki z `ratatui::init()`: w wątku głównym przywraca terminal i woła poprzedni hook,
+/// w pozostałych wątkach nie dotyka terminala (wątki robocze zgłaszają błędy zdarzeniami, np. `ImageError`;
+/// na stderr nie piszemy, bo zepsułoby to ekran TUI). Wołać po `ratatui::init()`.
+fn install_panic_hook(main: ThreadId, mouse: bool) {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if should_restore_terminal(thread::current().id(), main) {
+            leave_terminal_modes(mouse);
+            prev_hook(info);
+        }
+    }));
+}
+
+/// Stan pomocniczy pętli: wątki, cache i flagi.
 struct Ctx {
     http: Arc<dyn Http>,
     cache: Arc<DiskCache>,
+    picker: Arc<Picker>,
     pool: Pool,
     tx: mpsc::Sender<AppEvent>,
-    inflight: std::collections::HashSet<String>,
+    inflight: HashSet<String>,
     ready_once: bool,
-    token: Option<String>,
+    token: Option<SecretString>,
+    player: Option<Vec<String>>,
+    term_size: (u16, u16),
     quit_error: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)] // pętla łączy wszystkie zasoby; osobna struktura byłaby tylko opakowaniem
+fn visible_anim_delay(
+    app: &mut App,
+    images: &ImageStore,
+    preview: Option<&AnimatedProtocol>,
+    elapsed: Duration,
+) -> Option<Duration> {
+    if matches!(app.mode, Mode::Preview { .. }) {
+        return preview.and_then(|p| p.next_change_in(elapsed));
+    }
+    let height = app.view_height;
+    let scroll = app.scroll.clone();
+    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
+    let range = visible_range(&scroll, rows, height);
+    next_anim_delay(rows, range, images, elapsed)
+}
+
 fn event_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
     images: &mut ImageStore,
-    preview: &mut Option<Protocol>,
-    picker: &Picker,
+    preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
     rx: &mpsc::Receiver<AppEvent>,
     irc: &IrcHandle,
 ) -> Result<(), String> {
+    let anim_epoch = Instant::now();
     let mut dirty = true;
     loop {
         if dirty {
-            terminal.draw(|f| ui::draw(f, app, images, preview.as_ref())).map_err(|e| e.to_string())?;
+            let elapsed = Instant::now().duration_since(anim_epoch);
+            let _ = execute!(io::stdout(), BeginSynchronizedUpdate);
+            let draw_res = terminal.draw(|f| ui::draw(f, app, images, preview.as_ref(), elapsed));
+            let _ = execute!(io::stdout(), EndSynchronizedUpdate);
+            draw_res.map_err(|e| e.to_string())?;
             dirty = false;
         }
-        let first = rx.recv_timeout(Duration::from_millis(100));
+        let anim_delay = visible_anim_delay(
+            app,
+            images,
+            preview.as_ref(),
+            Instant::now().duration_since(anim_epoch),
+        );
+        let timeout = anim_delay
+            .map(|d| d.clamp(MIN_ANIM_TICK, IDLE_TICK))
+            .unwrap_or(IDLE_TICK);
+        let first = rx.recv_timeout(timeout);
         let mut quit = false;
         let mut events: Vec<AppEvent> = Vec::new();
         match first {
             Ok(ev) => events.push(ev),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if anim_delay.is_some_and(|d| d <= IDLE_TICK) {
+                    dirty = true;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         while let Ok(ev) = rx.try_recv() {
             events.push(ev);
         }
+        let had_events = !events.is_empty();
         let now = Instant::now();
         for ev in events {
-            dirty = true;
             match ev {
                 AppEvent::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => {
+                    dirty = true;
                     let actions = app.on_key(k, now, app.view_height);
-                    for action in actions {
-                        if handle_action(action, app, terminal, preview, ctx, irc) {
+                    if run_actions(actions, app, terminal, images, preview, ctx, irc) {
+                        quit = true;
+                    }
+                }
+                AppEvent::Input(Event::Mouse(m)) => {
+                    let delta = match m.kind {
+                        MouseEventKind::ScrollUp => Some(-3),
+                        MouseEventKind::ScrollDown => Some(3),
+                        _ => None,
+                    };
+                    if let Some(d) = delta {
+                        dirty = true;
+                        let actions = app.on_scroll(d);
+                        if run_actions(actions, app, terminal, images, preview, ctx, irc) {
                             quit = true;
                         }
                     }
                 }
-                AppEvent::Input(Event::Resize(..)) => {
+                AppEvent::Input(Event::Resize(w, h)) => {
+                    dirty = true;
+                    ctx.term_size = (w, h);
                     let _ = terminal.clear();
+                    if let Mode::Preview { key, image_url, .. } = app.mode.clone() {
+                        *preview = None;
+                        let full_key = format!("full:{key}");
+                        ctx.inflight.remove(&full_key);
+                        submit_full(ctx, full_key, image_url, app.opts.font);
+                    }
                 }
-                AppEvent::Input(_) => dirty = false,
-                AppEvent::Net(net) => handle_net(net, app, ctx, now),
-                AppEvent::Data(data) => handle_data(data, app, ctx),
-                AppEvent::Http(done) => handle_image(done, app, images, preview, picker, ctx),
-                AppEvent::Tick => {}
+                AppEvent::Input(Event::Paste(text)) => {
+                    dirty = true;
+                    app.on_paste(&text);
+                }
+                AppEvent::Input(_) => {}
+                AppEvent::Net(net) => {
+                    dirty = true;
+                    handle_net(net, app, ctx, now);
+                }
+                AppEvent::Data(data) => {
+                    dirty = true;
+                    handle_data(data, app, ctx);
+                }
+                AppEvent::Image(ready) => {
+                    dirty = true;
+                    handle_image(ready, app, images, preview, ctx);
+                }
             }
             if quit || ctx.quit_error.is_some() {
                 break;
@@ -180,10 +332,79 @@ fn event_loop(
         if quit || ctx.quit_error.is_some() {
             break;
         }
-        app.on_tick(Instant::now());
-        request_visible_images(app, images, ctx);
+        if app.on_tick(Instant::now()) {
+            dirty = true;
+        }
+        // Po wygaśnięciu backoffu błędu tymczasowego ponawiamy widoczne obrazki także na bezczynnym ekranie.
+        let backoff_expired = images.take_expired_failures(Instant::now());
+        if had_events || backoff_expired {
+            request_visible_images(app, images, ctx);
+        }
     }
     Ok(())
+}
+
+/// Krok wykonania: paczka linii IRC jednej wiadomości albo pojedyncza akcja.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Send(Vec<String>),
+    Other(Action),
+}
+
+/// Zbija kolejne `Action::SendLine` w jedną paczkę (kolejność zachowana), żeby `compose`
+/// (np. `BATCH multiline`) poszło do `send_all` bez wtrąceń innych linii.
+fn group_actions(actions: Vec<Action>) -> Vec<Step> {
+    let mut steps: Vec<Step> = Vec::new();
+    for action in actions {
+        match action {
+            Action::SendLine(line) => match steps.last_mut() {
+                Some(Step::Send(lines)) => lines.push(line),
+                _ => steps.push(Step::Send(vec![line])),
+            },
+            other => steps.push(Step::Other(other)),
+        }
+    }
+    steps
+}
+
+/// Komunikat dla użytkownika po nieudanej wysyłce.
+fn send_error_status(err: &SendError) -> String {
+    match err {
+        SendError::Invalid { index, reason } => {
+            format!("nie wysłano wiadomości: linia {} odrzucona ({reason})", index + 1)
+        }
+        SendError::Closed => String::from("nie wysłano wiadomości: brak połączenia z serwerem"),
+    }
+}
+
+fn send_lines(irc: &IrcHandle, lines: &[String], app: &mut App) {
+    if let Err(e) = irc.send_all(lines) {
+        app.status = send_error_status(&e);
+    }
+}
+
+/// Wykonuje akcje z zachowaniem kolejności; zwraca `true`, gdy trzeba zakończyć program.
+fn run_actions(
+    actions: Vec<Action>,
+    app: &mut App,
+    terminal: &mut ratatui::DefaultTerminal,
+    images: &mut ImageStore,
+    preview: &mut Option<AnimatedProtocol>,
+    ctx: &mut Ctx,
+    irc: &IrcHandle,
+) -> bool {
+    let mut quit = false;
+    for step in group_actions(actions) {
+        match step {
+            Step::Send(lines) => send_lines(irc, &lines, app),
+            Step::Other(action) => {
+                if handle_action(action, app, terminal, images, preview, ctx, irc) {
+                    quit = true;
+                }
+            }
+        }
+    }
+    quit
 }
 
 /// Zwraca `true`, gdy trzeba zakończyć program.
@@ -191,16 +412,22 @@ fn handle_action(
     action: Action,
     app: &mut App,
     terminal: &mut ratatui::DefaultTerminal,
-    preview: &mut Option<Protocol>,
+    images: &mut ImageStore,
+    preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
     irc: &IrcHandle,
 ) -> bool {
     match action {
-        Action::SendLine(line) => irc.send(line),
+        Action::SendLine(line) => send_lines(irc, &[line], app),
         Action::Quit => return true,
         Action::OpenUrl(url) => {
             if let Err(e) = opener::open(&url) {
                 app.status = format!("nie udało się otworzyć linku: {e}");
+            }
+        }
+        Action::OpenPlayer(url) => {
+            if let Err(e) = opener::open_with_player(ctx.player.as_deref(), &url) {
+                app.status = format!("nie udało się uruchomić odtwarzacza: {e}");
             }
         }
         Action::LoadOlder => match (&ctx.token, app.channel.timeline.oldest_id(), app.channel.id) {
@@ -208,31 +435,41 @@ fn handle_action(
                 app.older_loading = true;
                 let http = Arc::clone(&ctx.http);
                 let tx = ctx.tx.clone();
-                let token = token.clone();
+                let token = SecretString::from(token.expose_secret().to_string());
                 let before = before.to_string();
-                thread::spawn(move || {
-                    let result = api::older_messages(http.as_ref(), id, &before, &token).map_err(|e| e.to_string());
-                    let _ = tx.send(AppEvent::Data(DataEvent::Older(result)));
-                });
+                thread::spawn(move || load_older_job(http.as_ref(), id, &before, token.expose_secret(), &tx));
             }
             (None, _, _) => app.status = String::from("starsza historia wymaga logowania tokenem"),
             _ => {}
         },
         Action::FetchFull { key, url } => {
             let full_key = format!("full:{key}");
-            if ctx.inflight.insert(full_key.clone()) {
-                submit_fetch(ctx, Priority::Visible, full_key, url);
-            }
+            submit_full(ctx, full_key, url, app.opts.font);
         }
         Action::Redraw => {
             let _ = terminal.clear();
             *preview = None;
+            // Ręczne odświeżenie daje obrazkom z błędem drugą szansę.
+            images.clear_failed();
         }
     }
     if matches!(app.mode, Mode::Normal) {
         *preview = None;
     }
     false
+}
+
+fn submit_full(ctx: &mut Ctx, full_key: String, url: String, font: media::FontSize) {
+    if ctx.inflight.insert(full_key.clone()) {
+        let max_cols = ctx.term_size.0.saturating_sub(2).max(4);
+        let max_rows = ctx.term_size.1.saturating_sub(3).max(2);
+        submit_image(
+            ctx,
+            Priority::Visible,
+            url,
+            JobKind::Full { key: full_key, font, max_cols, max_rows },
+        );
+    }
 }
 
 fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
@@ -242,11 +479,17 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             app.channel.my_nick = nick;
             app.connection = String::from("połączono");
             if ctx.ready_once {
-                spawn_history_refresh(Arc::clone(&ctx.http), app.channel.name.clone(), ctx.tx.clone());
+                spawn_history_refresh(
+                    Arc::clone(&ctx.http),
+                    Arc::clone(&ctx.cache),
+                    app.channel.name.clone(),
+                    ctx.tx.clone(),
+                );
             }
             ctx.ready_once = true;
         }
         NetEvent::Server(ev) => app.apply(&ev, now),
+        // Tylko jawne odrzucenie przez serwer kasuje token; timeout (`AuthTimeout`) go zachowuje.
         NetEvent::AuthFailed => {
             let msg = if ctx.token.is_some() {
                 // Token odrzucony: usuwamy go, żeby następny start spróbował zalogować się ponownie.
@@ -257,7 +500,18 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             };
             ctx.quit_error = Some(msg);
         }
+        NetEvent::AuthTimeout => {
+            ctx.quit_error = Some(String::from(
+                "serwer nie odpowiedział po logowaniu (timeout) — token zachowany, spróbuj uruchomić poorterm ponownie",
+            ));
+        }
+        NetEvent::JoinFailed(msg) => ctx.quit_error = Some(msg),
+        NetEvent::CapsNegotiated(caps) => app.channel.set_caps(&caps),
+        NetEvent::Warning(msg) => app.status = msg,
         NetEvent::Disconnected { reason, retry_in } => {
+            app.channel.users.clear();
+            // Po ponownym połączeniu capy trzeba uzgodnić od nowa.
+            app.channel.set_caps(&Caps::default());
             app.connection = format!("rozłączono ({reason}), ponawiam za {}s", retry_in.as_secs());
         }
     }
@@ -277,7 +531,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
             let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
             let added = app.channel.timeline.prepend_older(messages);
             if added == 0 {
-                app.status = String::from("to już początek historii");
+                app.status = String::from("to już początek historii (lub limit bufora)");
             }
         }
         DataEvent::Older(Err(e)) => {
@@ -287,16 +541,20 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
         DataEvent::Emotes { global, channel } => {
             app.channel.emotes.set_global(global);
             app.channel.emotes.set_channel(channel);
-            let jobs: Vec<(String, String)> = app
+            if !app.opts.emotes_as_images {
+                return;
+            }
+            let font = app.opts.font;
+            let jobs: Vec<(String, String, String)> = app
                 .channel
                 .emotes
                 .all()
                 .iter()
-                .map(|e| (format!("emote:{}", e.file), api::emote_url(&e.file)))
+                .map(|e| (format!("emote:{}", e.file), e.file.clone(), api::emote_url_for_height(&e.file, font.1)))
                 .collect();
-            for (key, url) in jobs {
-                if ctx.inflight.insert(key.clone()) {
-                    submit_fetch(ctx, Priority::Background, key, url);
+            for (key, file, url) in jobs {
+                if ctx.inflight.insert(key) {
+                    submit_image(ctx, Priority::Background, url, JobKind::Emote { file, font });
                 }
             }
         }
@@ -304,123 +562,272 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
 }
 
 fn handle_image(
-    done: HttpDone,
+    ready: ImageReady,
     app: &mut App,
     images: &mut ImageStore,
-    preview: &mut Option<Protocol>,
-    picker: &Picker,
+    preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
 ) {
-    ctx.inflight.remove(&done.key);
-    let bytes = match done.result {
-        Ok(b) => b,
-        Err(e) => {
-            if done.key.starts_with("thumb:") {
-                images.failed(&done.key);
-            } else if done.key.starts_with("full:") {
-                app.status = format!("podgląd: {e}");
+    match ready {
+        ImageReady::Dropped { key } => {
+            release_dropped(&mut ctx.inflight, &key);
+        }
+        ImageReady::Emote { file, proto } => {
+            let key = format!("emote:{file}");
+            ctx.inflight.remove(&key);
+            match proto {
+                Ok(p) => images.put_emote(&file, p),
+                Err(e) => mark_failed(images, &key, &e),
             }
-            return;
         }
-    };
-    if let Some(file) = done.key.strip_prefix("emote:") {
-        let Ok(img) = media::decode_representative(&bytes) else { return };
-        let canvas = media::emote_canvas(&img, app.opts.font);
-        if let Ok(proto) = media::encode(picker, canvas, 2, 1) {
-            images.put_emote(file, proto);
+        ImageReady::Thumb { key, result } => {
+            ctx.inflight.remove(&key);
+            match result {
+                Ok((proto, budget)) => images.put_thumb(&key, proto, budget),
+                Err(e) => mark_failed(images, &key, &e),
+            }
         }
-    } else if done.key.starts_with("thumb:") {
-        let Ok(img) = media::decode_representative(&bytes) else {
-            images.failed(&done.key);
-            return;
-        };
-        let max_cols = ((u32::from(app.opts.width) * 40) / 100).max(8) as u16;
-        let (cols, rows) = media::thumb_cells(img.width(), img.height(), app.opts.font, MAX_THUMB_ROWS, max_cols);
-        let budget = img.width() as usize * img.height() as usize * 4;
-        match media::encode(picker, img, cols, rows) {
-            Ok(proto) => images.put_thumb(&done.key, proto, budget),
-            Err(_) => images.failed(&done.key),
-        }
-    } else if done.key.starts_with("full:") {
-        let Ok(img) = media::decode_representative(&bytes) else {
-            app.status = String::from("podgląd: nie da się odczytać obrazka");
-            return;
-        };
-        let cols = app.opts.width.saturating_sub(2).max(4);
-        let rows = app.view_height.saturating_sub(2).max(2);
-        let (cols, rows) = media::thumb_cells(img.width(), img.height(), app.opts.font, rows, cols);
-        *preview = media::encode(picker, img, cols, rows).ok();
-    }
-}
-
-/// Zgłasza do puli pobranie obrazków widocznych na ekranie, których brakuje.
-fn request_visible_images(app: &mut App, images: &ImageStore, ctx: &mut Ctx) {
-    let height = app.view_height;
-    let scroll = app.scroll.clone();
-    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts);
-    let range = visible_range(&scroll, rows, height);
-    for (key, url) in missing_images(rows, range, images) {
-        if ctx.inflight.insert(key.clone()) {
-            submit_fetch(ctx, Priority::Visible, key, url);
+        ImageReady::Full { key, result } => {
+            ctx.inflight.remove(&key);
+            match result {
+                Ok(proto) => {
+                    if let Mode::Preview { key: active, .. } = &app.mode
+                        && format!("full:{active}") == key
+                    {
+                        *preview = Some(proto);
+                    }
+                }
+                Err(e) => {
+                    if let Some(active) = key.strip_prefix("full:") {
+                        app.set_preview_error(active, &e.message);
+                    }
+                }
+            }
         }
     }
 }
 
-fn submit_fetch(ctx: &mut Ctx, prio: Priority, key: String, url: String) {
-    let http = Arc::clone(&ctx.http);
-    let cache = Arc::clone(&ctx.cache);
-    let tx = ctx.tx.clone();
-    ctx.pool.submit(
+/// Zwalnia klucz zadania odrzuconego przez pulę; bez tego obrazek nigdy nie byłby zgłoszony ponownie.
+fn release_dropped(inflight: &mut HashSet<String>, key: &str) -> bool {
+    inflight.remove(key)
+}
+
+/// Zgłasza zadanie do puli; jeśli pula je odrzuci (przepełniona kolejka tła), wysyła `Dropped`.
+fn submit_tracked(
+    pool: &Pool,
+    prio: Priority,
+    tx: &mpsc::Sender<AppEvent>,
+    key: String,
+    job: Box<dyn FnOnce() + Send>,
+) {
+    let tx = tx.clone();
+    pool.submit_with_drop(
         prio,
+        job,
         Box::new(move || {
-            let result = fetch_image(http.as_ref(), cache.as_ref(), &url);
-            let _ = tx.send(AppEvent::Http(HttpDone { key, result }));
+            let _ = tx.send(AppEvent::Image(ImageReady::Dropped { key }));
         }),
     );
 }
 
+/// Zapisuje błąd obrazka: przejściowy wygasa (30 s, potem 2 min), trwały zostaje do `clear_failed`.
+fn mark_failed(images: &mut ImageStore, key: &str, error: &ImageError) {
+    if error.transient {
+        images.failed_transient(key);
+    } else {
+        images.failed(key);
+    }
+}
+
+/// Zgłasza do puli pobranie i zakodowanie obrazków widocznych na ekranie, których brakuje.
+fn request_visible_images(app: &mut App, images: &ImageStore, ctx: &mut Ctx) {
+    let height = app.view_height;
+    let scroll = app.scroll.clone();
+    let font = app.opts.font;
+    let width = app.opts.width;
+    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
+    let range = visible_range(&scroll, rows, height);
+    for (key, url) in missing_images(rows, range, images, font.1) {
+        if !ctx.inflight.insert(key.clone()) {
+            continue;
+        }
+        if let Some(file) = key.strip_prefix("emote:") {
+            submit_image(
+                ctx,
+                Priority::Visible,
+                url,
+                JobKind::Emote { file: file.to_string(), font },
+            );
+        } else if key.starts_with("thumb:") {
+            submit_image(ctx, Priority::Visible, url, JobKind::Thumb { key, font, width });
+        }
+    }
+}
+
+/// Sieć i `Status` 408/429/5xx są przejściowe; reszta (zły host, treść, rozmiar, 4xx) jest trwała.
+fn classify_fetch_error(e: &NetError) -> ImageError {
+    let transient = match e {
+        NetError::Transport(_) => true,
+        NetError::Status(code) => matches!(code, 408 | 429 | 500..=599),
+        NetError::TooLarge | NetError::NotAllowed | NetError::BadContent(_) => false,
+    };
+    ImageError { transient, message: e.to_string() }
+}
+
+/// Wykonuje zadanie, a panikę (dekoder na złośliwym pliku) zamienia w trwały `ImageError`.
+fn guard_job<T>(job: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError> {
+    std::panic::catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|payload| {
+        let detail = crate::text::panic_message(payload.as_ref());
+        Err(ImageError::permanent(format!("panika dekodera: {detail}")))
+    })
+}
+
+/// Pobiera (`fetch`) i koduje obrazek; ZAWSZE zwraca zdarzenie (także po panice zadania),
+/// inaczej klucz zostałby w `inflight` na zawsze.
+fn run_image_job(
+    kind: JobKind,
+    picker: &Picker,
+    fetch: impl FnOnce() -> Result<Vec<u8>, NetError>,
+) -> ImageReady {
+    match kind {
+        JobKind::Emote { file, font } => {
+            let proto = guard_job(|| {
+                let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
+                media::encode_animated(picker, &bytes, EncodeTarget::Emote { font })
+                    .map(|(p, _)| p)
+                    .map_err(ImageError::permanent)
+            });
+            ImageReady::Emote { file, proto }
+        }
+        JobKind::Thumb { key, font, width } => {
+            let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
+            let result = guard_job(|| {
+                let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
+                media::encode_animated(picker, &bytes, EncodeTarget::Thumb { font, max_rows: MAX_THUMB_ROWS, max_cols })
+                    .map_err(ImageError::permanent)
+            });
+            ImageReady::Thumb { key, result }
+        }
+        JobKind::Full { key, font, max_cols, max_rows } => {
+            let result = guard_job(|| {
+                let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
+                media::encode_animated(picker, &bytes, EncodeTarget::Full { font, max_rows, max_cols })
+                    .map(|(p, _)| p)
+                    .map_err(ImageError::permanent)
+            });
+            ImageReady::Full { key, result }
+        }
+    }
+}
+
+/// Pobieranie, dekodowanie, skalowanie i kodowanie do protokołu terminala odbywa się w puli wątków.
+fn submit_image(ctx: &mut Ctx, prio: Priority, url: String, kind: JobKind) {
+    let http = Arc::clone(&ctx.http);
+    let cache = Arc::clone(&ctx.cache);
+    let picker = Arc::clone(&ctx.picker);
+    let tx = ctx.tx.clone();
+    let key = kind.inflight_key();
+    submit_tracked(
+        &ctx.pool,
+        prio,
+        &ctx.tx,
+        key,
+        Box::new(move || {
+            let ev = run_image_job(kind, &picker, || fetch_image(http.as_ref(), cache.as_ref(), &url));
+            let _ = tx.send(AppEvent::Image(ev));
+        }),
+    );
+}
+
+/// Czy zdarzenie wejścia warto przekazać pętli UI. Ruch myszy (`Moved`; crossterm raportuje go przy
+/// `mouse = true`) odrzucamy u źródła, żeby nie budził pętli ani `request_visible_images`.
+fn forward_input_event(ev: &Event) -> bool {
+    !matches!(ev, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
+}
+
 fn spawn_input_thread(tx: mpsc::Sender<AppEvent>) {
     thread::spawn(move || {
-        while let Ok(ev) = crossterm::event::read() {
-            if tx.send(AppEvent::Input(ev)).is_err() {
-                break;
+        let panicked = crate::text::catch_panic(|| {
+            while let Ok(ev) = crossterm::event::read() {
+                if !forward_input_event(&ev) {
+                    continue;
+                }
+                if tx.send(AppEvent::Input(ev)).is_err() {
+                    break;
+                }
             }
+        });
+        if let Err(detail) = panicked {
+            let _ = tx.send(AppEvent::Net(NetEvent::Warning(format!("wątek wejścia zatrzymany: {detail}"))));
         }
     });
+}
+
+/// Pobiera starszą historię; ZAWSZE wysyła `Older` (także po panice), żeby `older_loading` nie został `true`.
+fn load_older_job(http: &dyn Http, id: u64, before: &str, token: &str, tx: &mpsc::Sender<AppEvent>) {
+    let result = crate::text::catch_panic(|| {
+        api::older_messages(http, id, before, token).map_err(|e| e.to_string())
+    })
+    .unwrap_or_else(|detail| Err(format!("panika wątku historii: {detail}")));
+    let _ = tx.send(AppEvent::Data(DataEvent::Older(result)));
 }
 
 /// Pobiera kanał, historię i listy emotek w jednym wątku (REST, bez logowania).
-fn spawn_history_refresh(http: Arc<dyn Http>, channel: String, tx: mpsc::Sender<AppEvent>) {
-    thread::spawn(move || {
-        let info = match api::channel_info(http.as_ref(), &channel) {
-            Ok(info) => info,
-            Err(e) => {
-                let _ = tx.send(AppEvent::Data(DataEvent::Channel(Err(e.to_string()))));
-                return;
-            }
-        };
-        let id = info.id;
-        let _ = tx.send(AppEvent::Data(DataEvent::Channel(Ok(info))));
-        let history = api::latest_messages(http.as_ref(), id).map_err(|e| e.to_string());
-        let _ = tx.send(AppEvent::Data(DataEvent::History(history)));
-        let cache = DiskCache::new(paths::cache_dir());
-        let global = api::global_emotes(http.as_ref(), &cache).unwrap_or_default();
-        let channel_list = api::channel_emotes(http.as_ref(), &cache, id).unwrap_or_default();
-        let _ = tx.send(AppEvent::Data(DataEvent::Emotes { global, channel: channel_list }));
-    });
+fn spawn_history_refresh(
+    http: Arc<dyn Http>,
+    cache: Arc<DiskCache>,
+    channel: String,
+    tx: mpsc::Sender<AppEvent>,
+) {
+    thread::spawn(move || guarded_history_refresh(http.as_ref(), cache.as_ref(), &channel, &tx));
 }
 
-/// Ustala sposób logowania (token z pliku, REST z env albo hasło z konsoli).
-fn resolve_auth(config: &Config, http: &dyn Http) -> Result<Auth, String> {
-    let token = auth::load_token();
+/// Jak `history_refresh`, ale panika kończy się zdarzeniem z błędem (UI pokaże go w statusie).
+fn guarded_history_refresh(http: &dyn Http, cache: &DiskCache, channel: &str, tx: &mpsc::Sender<AppEvent>) {
+    if let Err(detail) = crate::text::catch_panic(|| history_refresh(http, cache, channel, tx)) {
+        let _ = tx.send(AppEvent::Data(DataEvent::History(Err(format!("panika wątku historii: {detail}")))));
+    }
+}
+
+fn history_refresh(http: &dyn Http, cache: &DiskCache, channel: &str, tx: &mpsc::Sender<AppEvent>) {
+    let info = match api::channel_info(http, channel) {
+        Ok(info) => info,
+        Err(e) => {
+            let _ = tx.send(AppEvent::Data(DataEvent::Channel(Err(e.to_string()))));
+            return;
+        }
+    };
+    let id = info.id;
+    let _ = tx.send(AppEvent::Data(DataEvent::Channel(Ok(info))));
+    let history = api::latest_messages(http, id).map_err(|e| e.to_string());
+    let _ = tx.send(AppEvent::Data(DataEvent::History(history)));
+    let global = api::global_emotes(http, cache).unwrap_or_default();
+    let channel_list = api::channel_emotes(http, cache, id).unwrap_or_default();
+    let _ = tx.send(AppEvent::Data(DataEvent::Emotes { global, channel: channel_list }));
+}
+
+/// Wynik logowania: sposób autoryzacji i ewentualne ostrzeżenie dla statusu (np. nieudany zapis tokenu).
+type LoginResult = Result<(Auth, Option<String>), String>;
+
+/// Ustala sposób logowania (token z pliku, REST z env albo pytanie o hasło + REST z zapisem tokenu).
+fn resolve_auth(config: &Config, http: &dyn Http) -> LoginResult {
+    let token = match auth::load_token() {
+        Ok(secret) => Some(secret),
+        Err(SecretError::Missing) => None,
+        Err(SecretError::BadPermissions(mode)) => {
+            return Err(format!(
+                "plik tokenu ({}) ma zbyt szerokie uprawnienia ({mode:03o}) — ustaw: chmod 600 {}",
+                auth::token_path().display(),
+                auth::token_path().display()
+            ));
+        }
+        Err(SecretError::Io(e)) => return Err(format!("nie można odczytać tokenu: {e}")),
+    };
     let env_user = std::env::var("POORTERM_USER").ok().filter(|s| !s.is_empty());
     let env_pass = std::env::var("POORTERM_PASSWORD").ok().filter(|s| !s.is_empty());
-    let plan = plan_auth(token.is_ok(), env_user.clone(), env_pass.clone());
+    let plan = plan_auth(token.is_some(), env_user.clone(), env_pass.clone());
     match plan {
-        AuthPlan::UseToken => {
-            let secret = token.map_err(|e| format!("token: {e:?}"))?;
-            Ok(Auth::Token(secret))
-        }
+        AuthPlan::UseToken => Ok((Auth::Token(token.expect("plan UseToken wymaga tokenu")), None)),
         AuthPlan::RestLogin => {
             let user = env_user.unwrap_or_default();
             let pass = env_pass.unwrap_or_default();
@@ -432,31 +839,83 @@ fn resolve_auth(config: &Config, http: &dyn Http) -> Result<Auth, String> {
                 None => prompt_line("Login na Poorchat: ")?,
             };
             let pass = rpassword::prompt_password("Hasło: ").map_err(|e| e.to_string())?;
-            Ok(Auth::Password { user, password: SecretString::from(pass) })
+            rest_login_flow(http, &user, &pass)
         }
     }
 }
 
+/// Ile razy ponawiamy logowanie po 429 (poza pierwszą próbą).
+const LOGIN_RATE_LIMIT_RETRIES: u32 = 3;
+
+/// Opóźnienie przed ponowieniem po 429: `Retry-After` albo 2, 3, 4 s; zawsze w zakresie 2–10 s.
+fn rate_limit_delay(retry_after: Option<u64>, attempt: u32) -> Duration {
+    Duration::from_secs(retry_after.unwrap_or(2 + u64::from(attempt)).clamp(2, 10))
+}
+
+/// Ponawia `attempt` TYLKO przy `RateLimited` (429), maksymalnie `LOGIN_RATE_LIMIT_RETRIES` razy.
+/// Inne wyniki i błędy (w tym odrzucenie 4xx) wracają od razu. Po wyczerpaniu zwraca ostatnie `RateLimited`.
+fn retry_rate_limited(
+    mut attempt: impl FnMut() -> Result<LoginOutcome, NetError>,
+    sleep: &dyn Fn(Duration),
+) -> Result<LoginOutcome, NetError> {
+    let mut retries = 0;
+    loop {
+        match attempt()? {
+            LoginOutcome::RateLimited { retry_after } if retries < LOGIN_RATE_LIMIT_RETRIES => {
+                let delay = rate_limit_delay(retry_after, retries);
+                eprintln!("Zbyt wiele prób logowania (429) — ponawiam za {} s.", delay.as_secs());
+                sleep(delay);
+                retries += 1;
+            }
+            other => return Ok(other),
+        }
+    }
+}
+
+/// Zapisuje token; przy błędzie zwraca komunikat (bez wartości sekretu).
+fn store_token(token: &SecretString) -> Option<String> {
+    auth::save_secret(&auth::token_path(), token.expose_secret())
+        .err()
+        .map(|e| format!("Nie udało się zapisać tokenu: {e}"))
+}
+
+const RATE_LIMITED_MSG: &str = "zbyt wiele prób logowania (HTTP 429) — spróbuj ponownie za chwilę";
+
 /// `POST /api/auth/login`; przy 402 pyta o kod z e-maila. Po sukcesie zapisuje token.
-fn rest_login_flow(http: &dyn Http, user: &str, pass: &str) -> Result<Auth, String> {
-    match auth::rest_login(http, user, pass) {
+/// 429 jest ponawiane z opóźnieniem; odrzucone dane (4xx) przerywają logowanie od razu;
+/// fallback do `LOGIN` tylko przy awarii sieci/5xx.
+fn rest_login_flow(http: &dyn Http, user: &str, pass: &str) -> LoginResult {
+    rest_login_flow_with(http, user, pass, &thread::sleep)
+}
+
+fn rest_login_flow_with(http: &dyn Http, user: &str, pass: &str, sleep: &dyn Fn(Duration)) -> LoginResult {
+    match retry_rate_limited(|| auth::rest_login(http, user, pass), sleep) {
         Ok(LoginOutcome::Token(t)) => {
-            let _ = auth::save_secret(&auth::token_path(), t.expose_secret());
-            Ok(Auth::Token(t))
+            let warning = store_token(&t);
+            Ok((Auth::Token(t), warning))
         }
         Ok(LoginOutcome::NeedsEmailCode { email }) => {
             let code = prompt_line(&format!("Kod z e-maila wysłany na {email}: "))?;
-            match auth::verify_email(http, &email, &code) {
+            match retry_rate_limited(|| auth::verify_email(http, &email, &code), sleep) {
                 Ok(LoginOutcome::Token(t)) => {
-                    let _ = auth::save_secret(&auth::token_path(), t.expose_secret());
-                    Ok(Auth::Token(t))
+                    let warning = store_token(&t);
+                    Ok((Auth::Token(t), warning))
                 }
-                _ => Ok(password_auth(user, pass)),
+                Ok(LoginOutcome::RateLimited { .. }) => Err(String::from(RATE_LIMITED_MSG)),
+                Ok(LoginOutcome::Rejected) | Ok(LoginOutcome::NeedsEmailCode { .. }) => {
+                    Err(String::from("nieprawidłowy kod weryfikacyjny z e-maila"))
+                }
+                Err(_) => {
+                    eprintln!("Weryfikacja REST niedostępna — próbuję zwykłego LOGIN na IRC.");
+                    Ok((password_auth(user, pass), None))
+                }
             }
         }
-        Ok(LoginOutcome::Rejected) | Err(_) => {
-            eprintln!("Logowanie REST nieudane — próbuję zwykłego LOGIN na IRC.");
-            Ok(password_auth(user, pass))
+        Ok(LoginOutcome::RateLimited { .. }) => Err(String::from(RATE_LIMITED_MSG)),
+        Ok(LoginOutcome::Rejected) => Err(String::from("logowanie odrzucone — sprawdź login i hasło")),
+        Err(_) => {
+            eprintln!("Logowanie REST niedostępne — próbuję zwykłego LOGIN na IRC.");
+            Ok((password_auth(user, pass), None))
         }
     }
 }
@@ -473,22 +932,212 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_string())
 }
 
-/// Zapytanie terminala o protokół i rozmiar komórki; zapas: Sixel 10×20.
-fn build_picker() -> Picker {
-    match Picker::from_query_stdio() {
-        Ok(p) => p,
-        Err(_) => {
-            #[allow(deprecated)]
-            let mut picker = Picker::from_fontsize(FontSize::new(10, 20));
-            picker.set_protocol_type(ProtocolType::Sixel);
-            picker
+/// Czy działamy w iTerm2 (`TERM_PROGRAM` lub `LC_TERMINAL`).
+/// iTerm2 odpowiada na sondę Kitty, ale ma błędy w Kitty Unicode Placeholders (`U=1`),
+/// więc w trybie `auto` wybieramy jego natywny protokół `Iterm2` (OSC 1337).
+fn is_iterm2() -> bool {
+    std::env::var("TERM_PROGRAM").is_ok_and(|v| v.contains("iTerm"))
+        || std::env::var("LC_TERMINAL").is_ok_and(|v| v.contains("iTerm"))
+}
+
+/// Parsuje odpowiedź iTerm2 `\x1b]1337;ReportCellSize=<h>;<w>[;<scale>]\x1b\\` (lub `\x07`)
+/// i przelicza punkty logiczne na fizyczne piksele (`width*scale`, `height*scale`),
+/// ponieważ `OSC 1337 width=Npx;height=Mpx` w iTerm2 używa pikseli fizycznych (Retina = 2×).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_iterm2_cell_size(reply: &str) -> Option<(u16, u16)> {
+    let rest = reply.split("ReportCellSize=").nth(1)?;
+    let body = rest.split(['\x07', '\x1b']).next()?;
+    let mut parts = body.split(';');
+    let height: f64 = parts.next()?.trim().parse().ok()?;
+    let width: f64 = parts.next()?.trim().parse().ok()?;
+    let scale: f64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(1.0);
+    if !(width > 0.0 && height > 0.0 && scale > 0.0 && scale <= 8.0) {
+        return None;
+    }
+    let w_px = (width * scale).round().clamp(1.0, 256.0) as u16;
+    let h_px = (height * scale).round().clamp(1.0, 256.0) as u16;
+    Some((w_px, h_px))
+}
+
+/// Łączny limit czasu na odpowiedź iTerm2 (`ReportCellSize` + DA1).
+#[cfg_attr(not(unix), allow(dead_code))]
+const ITERM2_QUERY_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// Zbiera odpowiedź terminala bajt po bajcie aż do końca DA1 (`ESC [ ? ... c`), limitu 256 B
+/// albo ciszy (`next` zwraca `None` po przekroczeniu czasu lub EOF).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn collect_iterm2_reply(mut next: impl FnMut() -> Option<u8>) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(128);
+    let mut in_da1 = false;
+    while buf.len() < 256 {
+        let Some(byte) = next() else { break };
+        buf.push(byte);
+        if buf.ends_with(b"\x1b[?") {
+            in_da1 = true;
+        } else if in_da1 && byte == b'c' {
+            break;
         }
     }
+    buf
+}
+
+/// Jeden bajt ze stdin (fd 0) przed `deadline`; `None` po czasie, błędzie lub EOF.
+/// `poll` + `read` na fd omijają bufor `std::io::Stdin`, więc po timeoucie nic nie zostaje „zjedzone”.
+#[cfg(unix)]
+fn read_stdin_byte_until(deadline: Instant) -> Option<u8> {
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    let millis = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: `fd` to poprawna struktura na stosie, a liczba deskryptorów to 1.
+    let ready = unsafe { libc::poll(&mut fd, 1, millis) };
+    if ready <= 0 || fd.revents & libc::POLLIN == 0 {
+        return None;
+    }
+    let mut byte = 0u8;
+    // SAFETY: czytamy najwyżej 1 bajt do zmiennej na stosie.
+    let n = unsafe { libc::read(0, (&mut byte as *mut u8).cast::<libc::c_void>(), 1) };
+    (n == 1).then_some(byte)
+}
+
+/// Pyta iTerm2 o rzeczywisty rozmiar komórki w pikselach fizycznych (`ReportCellSize` + `DA1` jako znacznik końca).
+/// Wywoływane tylko po udanej sondzie `stdio` i poza `tmux`; odpowiedź czekamy najwyżej
+/// `ITERM2_QUERY_TIMEOUT`, po czym zwracamy `None` (nigdy nie zawisamy na nieodpowiadającym terminalu).
+#[cfg(unix)]
+fn query_iterm2_cell_size() -> Option<(u16, u16)> {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return None;
+    }
+    crossterm::terminal::enable_raw_mode().ok()?;
+    let result = (|| {
+        let mut out = io::stdout();
+        out.write_all(b"\x1b]1337;ReportCellSize\x07\x1b[c").ok()?;
+        out.flush().ok()?;
+        let deadline = Instant::now() + ITERM2_QUERY_TIMEOUT;
+        let buf = collect_iterm2_reply(|| read_stdin_byte_until(deadline));
+        parse_iterm2_cell_size(&String::from_utf8_lossy(&buf))
+    })();
+    let _ = crossterm::terminal::disable_raw_mode();
+    result
+}
+
+/// iTerm2 działa tylko na macOS, więc poza unixem nie pytamy.
+#[cfg(not(unix))]
+fn query_iterm2_cell_size() -> Option<(u16, u16)> {
+    None
+}
+
+/// Zapytanie terminala o protokół i rozmiar komórki; bezpieczny zapas to półbloki (ADR-0003).
+fn build_picker(mode: ImageProtocol) -> Picker {
+    let iterm2 = is_iterm2();
+    let prefer_iterm2 = mode == ImageProtocol::Auto && iterm2;
+    let mut options = QueryStdioOptions::default();
+    if prefer_iterm2 {
+        options.blacklist_protocols = vec![ProtocolType::Kitty, ProtocolType::Sixel];
+    }
+    let (mut picker, stdio_ok) = match Picker::from_query_stdio_with_options(options) {
+        Ok(p) => (p, true),
+        Err(_) => {
+            if mode == ImageProtocol::Auto || mode == ImageProtocol::Halfblocks {
+                return Picker::halfblocks();
+            }
+            #[allow(deprecated)]
+            (Picker::from_fontsize(FontSize::new(10, 20)), false)
+        }
+    };
+    match mode {
+        ImageProtocol::Auto => {}
+        ImageProtocol::Kitty => picker.set_protocol_type(ProtocolType::Kitty),
+        ImageProtocol::Iterm2 => picker.set_protocol_type(ProtocolType::Iterm2),
+        ImageProtocol::Sixel => picker.set_protocol_type(ProtocolType::Sixel),
+        ImageProtocol::Halfblocks => picker.set_protocol_type(ProtocolType::Halfblocks),
+    }
+    if stdio_ok
+        && picker.protocol_type() == ProtocolType::Iterm2
+        && iterm2
+        && !picker.tmux_detected()
+        && let Some((w, h)) = query_iterm2_cell_size()
+    {
+        #[allow(deprecated)]
+        let mut scaled = Picker::from_fontsize(FontSize::new(w, h));
+        scaled.set_protocol_type(ProtocolType::Iterm2);
+        return scaled;
+    }
+    picker
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Http, który zawsze panikuje (symulacja błędu w kodzie wątku pomocniczego).
+    struct PanickingHttp;
+    impl Http for PanickingHttp {
+        fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+            panic!("awaria\x1b[31m testowa");
+        }
+        fn post_json(
+            &self,
+            _: &str,
+            _: &serde_json::Value,
+            _: &[(&str, &str)],
+        ) -> Result<crate::net::HttpResponse, NetError> {
+            panic!("awaria");
+        }
+    }
+
+    #[test]
+    fn history_thread_panic_reports_event() {
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+        let cache = DiskCache::new(std::env::temp_dir().join("poorterm-test-nonexistent-cache"));
+        guarded_history_refresh(&PanickingHttp, &cache, "kanal", &tx);
+        match rx.try_recv().unwrap() {
+            AppEvent::Data(DataEvent::History(Err(msg))) => {
+                assert!(msg.contains("panika"), "{msg}");
+                assert!(!msg.chars().any(char::is_control), "{msg:?}");
+            }
+            _ => panic!("oczekiwano History(Err)"),
+        }
+    }
+
+    #[test]
+    fn older_thread_panic_still_sends_older_event() {
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+        load_older_job(&PanickingHttp, 1, "5", "tok", &tx);
+        assert!(matches!(rx.try_recv().unwrap(), AppEvent::Data(DataEvent::Older(Err(_)))));
+    }
+
+    #[test]
+    fn dropped_background_job_releases_inflight_key() {
+        let pool = Pool::with_limit(1, 1).unwrap();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        // Zajmujemy jedyny wątek, żeby zadania tła zostały w kolejce.
+        pool.submit(Priority::Visible, Box::new(move || {
+            let _ = started_tx.send(());
+            let _ = gate_rx.recv();
+        }));
+        started_rx.recv().unwrap();
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+        let mut inflight: HashSet<String> = HashSet::new();
+        for key in ["emote:a.webp", "emote:b.webp"] {
+            assert!(inflight.insert(key.to_string()));
+            submit_tracked(&pool, Priority::Background, &tx, key.to_string(), Box::new(|| {}));
+        }
+        // Limit 1: starsze zadanie wypadło i pula zgłosiła `Dropped` z jego kluczem.
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            AppEvent::Image(ImageReady::Dropped { key }) => {
+                assert_eq!(key, "emote:a.webp");
+                assert!(release_dropped(&mut inflight, &key));
+            }
+            _ => panic!("oczekiwano Dropped"),
+        }
+        assert!(!inflight.contains("emote:a.webp"));
+        assert!(inflight.contains("emote:b.webp"), "zadanie w kolejce zostaje w inflight");
+        // Zwolniony klucz można zgłosić ponownie (np. z `Visible`).
+        assert!(inflight.insert("emote:a.webp".to_string()));
+        drop(gate_tx);
+    }
 
     #[test]
     fn startup_order_without_network() {
@@ -496,5 +1145,185 @@ mod tests {
         assert_eq!(plan_auth(false, Some("u".into()), Some("p".into())), AuthPlan::RestLogin);
         assert_eq!(plan_auth(false, None, Some("p".into())), AuthPlan::AskPassword);
         assert_eq!(plan_auth(false, Some("u".into()), None), AuthPlan::AskPassword);
+    }
+
+    #[test]
+    fn rest_rejected_does_not_fallback_to_irc_login() {
+        let rejected = crate::net::test_support::FakeHttp::new(422, "application/json", b"{}");
+        assert!(rest_login_flow(&rejected, "u", "zle").is_err());
+
+        let outage = crate::net::test_support::FakeHttp::new(503, "text/plain", b"err");
+        assert!(matches!(rest_login_flow(&outage, "u", "ok"), Ok((Auth::Password { .. }, None))));
+    }
+
+    #[test]
+    fn rate_limit_is_retried_then_refused_without_irc_fallback() {
+        use std::cell::Cell;
+        let limited = crate::net::test_support::FakeHttp::new(429, "application/json", b"{}");
+        let sleeps = Cell::new(0u32);
+        let result = rest_login_flow_with(&limited, "u", "p", &|_| sleeps.set(sleeps.get() + 1));
+        assert!(result.is_err());
+        assert_eq!(sleeps.get(), LOGIN_RATE_LIMIT_RETRIES);
+    }
+
+    #[test]
+    fn rate_limit_retry_stops_on_first_non_429() {
+        let mut calls = 0;
+        let outcome = retry_rate_limited(
+            || {
+                calls += 1;
+                Ok(if calls < 3 { LoginOutcome::RateLimited { retry_after: Some(1) } } else { LoginOutcome::Rejected })
+            },
+            &|_| {},
+        );
+        assert!(matches!(outcome, Ok(LoginOutcome::Rejected)));
+        assert_eq!(calls, 3);
+
+        // Odrzucenie 4xx nie jest ponawiane.
+        let mut calls = 0;
+        let _ = retry_rate_limited(
+            || {
+                calls += 1;
+                Ok(LoginOutcome::Rejected)
+            },
+            &|_| {},
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn rate_limit_delay_is_clamped() {
+        assert_eq!(rate_limit_delay(None, 0), Duration::from_secs(2));
+        assert_eq!(rate_limit_delay(None, 2), Duration::from_secs(4));
+        assert_eq!(rate_limit_delay(Some(0), 0), Duration::from_secs(2));
+        assert_eq!(rate_limit_delay(Some(3600), 0), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn only_main_thread_restores_terminal() {
+        let main = thread::current().id();
+        assert!(should_restore_terminal(main, main));
+        let other = thread::spawn(|| thread::current().id()).join().unwrap();
+        assert!(!should_restore_terminal(other, main));
+    }
+
+    #[test]
+    fn classifies_fetch_errors() {
+        assert!(classify_fetch_error(&NetError::Transport("x".into())).transient);
+        assert!(classify_fetch_error(&NetError::Status(503)).transient);
+        assert!(classify_fetch_error(&NetError::Status(429)).transient);
+        assert!(!classify_fetch_error(&NetError::Status(404)).transient);
+        assert!(!classify_fetch_error(&NetError::TooLarge).transient);
+        assert!(!classify_fetch_error(&NetError::NotAllowed).transient);
+        assert!(!classify_fetch_error(&NetError::BadContent("text/html".into())).transient);
+    }
+
+    #[test]
+    fn job_panic_yields_permanent_error_event() {
+        let picker = Picker::halfblocks();
+        let kind = JobKind::Thumb { key: "thumb:k".into(), font: (8, 16), width: 80 };
+        match run_image_job(kind, &picker, || panic!("zlosliwy plik")) {
+            ImageReady::Thumb { key, result: Err(e) } => {
+                assert_eq!(key, "thumb:k");
+                assert!(!e.transient);
+                assert!(e.message.contains("panika dekodera"), "{e}");
+            }
+            _ => panic!("oczekiwano błędu miniatury"),
+        }
+    }
+
+    #[test]
+    fn job_errors_are_typed() {
+        let picker = Picker::halfblocks();
+        let net = run_image_job(
+            JobKind::Full { key: "full:k".into(), font: (8, 16), max_cols: 20, max_rows: 10 },
+            &picker,
+            || Err(NetError::Transport("timeout".into())),
+        );
+        assert!(matches!(net, ImageReady::Full { result: Err(ref e), .. } if e.transient));
+        let decode = run_image_job(
+            JobKind::Emote { file: "a".into(), font: (8, 16) },
+            &picker,
+            || Ok(b"to nie jest obrazek".to_vec()),
+        );
+        assert!(matches!(decode, ImageReady::Emote { proto: Err(ref e), .. } if !e.transient));
+    }
+
+    #[test]
+    fn mark_failed_respects_transience() {
+        let mut images = ImageStore::new(1024);
+        mark_failed(&mut images, "a", &ImageError::transient("x"));
+        mark_failed(&mut images, "b", &ImageError::permanent("x"));
+        assert!(images.is_failed("a"));
+        assert!(images.is_failed("b"));
+        images.clear_failed();
+        assert!(!images.is_failed("a") && !images.is_failed("b"));
+    }
+
+    #[test]
+    fn groups_consecutive_send_lines_in_order() {
+        let steps = group_actions(vec![
+            Action::SendLine("a".into()),
+            Action::SendLine("b".into()),
+            Action::Redraw,
+            Action::SendLine("c".into()),
+        ]);
+        assert_eq!(
+            steps,
+            vec![
+                Step::Send(vec!["a".into(), "b".into()]),
+                Step::Other(Action::Redraw),
+                Step::Send(vec!["c".into()]),
+            ]
+        );
+        assert!(group_actions(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn send_errors_have_polish_status() {
+        assert!(send_error_status(&SendError::Closed).contains("brak połączenia"));
+        let invalid = SendError::Invalid { index: 1, reason: "pusta linia" };
+        let text = send_error_status(&invalid);
+        assert!(text.contains("linia 2") && text.contains("pusta linia"), "{text}");
+    }
+
+    #[test]
+    fn mouse_move_is_not_forwarded() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+        let mouse = |kind| Event::Mouse(MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::NONE });
+        assert!(!forward_input_event(&mouse(MouseEventKind::Moved)));
+        assert!(forward_input_event(&mouse(MouseEventKind::ScrollUp)));
+        assert!(forward_input_event(&Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))));
+        assert!(forward_input_event(&Event::Paste("x".into())));
+    }
+
+    #[test]
+    fn iterm2_reply_collection_stops_on_da1_silence_and_limit() {
+        let reply = b"\x1b]1337;ReportCellSize=16.0;8.0;1.0\x07\x1b[?62;4cNADMIAR";
+        let mut it = reply.iter().copied();
+        let buf = collect_iterm2_reply(|| it.next());
+        assert!(buf.ends_with(b"4c"), "{buf:?}");
+        assert_eq!(parse_iterm2_cell_size(&String::from_utf8_lossy(&buf)), Some((8, 16)));
+        // Cisza (timeout) kończy zbieranie bez zawieszenia.
+        assert!(collect_iterm2_reply(|| None).is_empty());
+        // Limit 256 B przy niekończącym się strumieniu.
+        assert_eq!(collect_iterm2_reply(|| Some(b'x')).len(), 256);
+    }
+
+    #[test]
+    fn parses_iterm2_cell_size_with_retina_scale() {
+        assert_eq!(
+            parse_iterm2_cell_size("\x1b]1337;ReportCellSize=17.50;8.00;2.0\x1b\\\x1b[?62;4c"),
+            Some((16, 35))
+        );
+        assert_eq!(
+            parse_iterm2_cell_size("\x1b]1337;ReportCellSize=16.00;8.00;1.0\x07"),
+            Some((8, 16))
+        );
+        assert_eq!(
+            parse_iterm2_cell_size("\x1b]1337;ReportCellSize=16.00;8.00\x07"),
+            Some((8, 16))
+        );
+        assert_eq!(parse_iterm2_cell_size("\x1b[?62;4c"), None);
     }
 }

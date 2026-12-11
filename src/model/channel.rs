@@ -8,28 +8,46 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use super::{
-    message::{Message, MessageState, ReplyRef, rank_from_prefix},
+    message::{Badges, Message, MessageState, ReplyRef, rank_from_prefix},
     outbox::{ECHO_TIMEOUT, Outbox},
     timeline::Timeline,
 };
 use crate::{
     emotes::EmoteSet,
+    irc::session::{Caps, MultilineLimits},
     poorchat::{
         decoder::{ChatLine, ServerEvent},
-        tags::{Attachment, Embed},
+        tags::{Attachment, Embed, msgid_time},
     },
 };
 
 /// Limit długości wysyłanej wiadomości w bajtach (research 01: `multiline` max 4096).
 pub const MAX_SEND_BYTES: usize = 4096;
+/// Bezpieczny limit pojedynczej linii `PRIVMSG` przed przejściem na `BATCH multiline`.
+const SINGLE_LINE_MAX: usize = 400;
 /// Jak długo czekamy na pozostałe dane (embed, załącznik) dla wiadomości, której jeszcze nie ma.
 const ORPHAN_TTL: Duration = Duration::from_secs(10);
+/// O ile czas z `msgid` może wyprzedzać lokalny zegar (zegar serwera, fałszywe `msgid`).
+const MAX_CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
+/// Najdłuższy dozwolony identyfikator odpowiedzi w tagu `+reply`.
+const MAX_REPLY_ID_LEN: usize = 64;
+
+/// Wynik `compose_ex`: linie do wysłania i informacja o obcięciu tekstu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Composed {
+    pub lines: Vec<String>,
+    /// `true`, gdy tekst był dłuższy niż dozwolony (limit 4096 B, limity `multiline` albo brak `multiline`)
+    /// i poszedł obcięty; UI powinno to pokazać użytkownikowi.
+    pub truncated: bool,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct UserInfo {
+    /// Nick w oryginalnej wielkości liter (klucz mapy `users` jest zapisany małymi literami).
+    pub nick: String,
     /// Prefiksy rang (`@`, `%`, `+`, `~`).
     pub modes: String,
     pub last_active: Option<Instant>,
@@ -45,11 +63,33 @@ pub struct Channel {
     pub id: Option<u64>,
     pub timeline: Timeline,
     pub emotes: EmoteSet,
+    /// Klucz: `to_lowercase()` nicka; wyświetlany nick w `UserInfo::nick`.
     pub users: BTreeMap<String, UserInfo>,
     pub my_nick: String,
     pub outbox: Outbox,
+    /// Zablokowane nicki w postaci `user_key` (małe litery); porównanie nie zależy od wielkości liter.
     pub blocked: HashSet<String>,
     orphans: Vec<(Instant, Orphan)>,
+    /// Limity `multiline` z negocjacji CAP; `None` = serwer nie potwierdził (wtedy bez `BATCH`).
+    multiline: Option<MultilineLimits>,
+}
+
+/// Klucz użytkownika w `Channel::users`.
+fn user_key(nick: &str) -> String {
+    nick.to_lowercase()
+}
+
+/// Id odpowiedzi trafia do tagu IRC, więc przepuszczamy tylko `[0-9A-Za-z_-]{1,64}`.
+fn valid_reply_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_REPLY_ID_LEN
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Czas z `msgid` albo lokalny zegar; nie dalej niż `MAX_CLOCK_SKEW` w przyszłość.
+fn message_time(msgid: Option<&str>) -> DateTime<Utc> {
+    let now = Utc::now();
+    msgid.and_then(msgid_time).map_or(now, |t| t.min(now + MAX_CLOCK_SKEW))
 }
 
 impl Channel {
@@ -64,10 +104,38 @@ impl Channel {
             outbox: Outbox::new(),
             blocked: HashSet::new(),
             orphans: Vec::new(),
+            multiline: None,
+        }
+    }
+
+    /// Przyjmuje wynik negocjacji CAP (przy każdym (re)połączeniu; `Caps::default()` przy rozłączeniu).
+    pub fn set_caps(&mut self, caps: &Caps) {
+        self.multiline = caps.multiline;
+    }
+
+    /// Kanał, którego dotyczy zdarzenie (`None` = zdarzenie ogólne, np. `QUIT`, `NICK`).
+    fn event_channel(ev: &ServerEvent) -> Option<&str> {
+        match ev {
+            ServerEvent::Message(line) => Some(&line.target),
+            ServerEvent::Embed { channel, .. }
+            | ServerEvent::Attachment { channel, .. }
+            | ServerEvent::ClearMessage { channel, .. }
+            | ServerEvent::ClearUser { channel, .. }
+            | ServerEvent::Names { channel, .. }
+            | ServerEvent::Mode { channel, .. }
+            | ServerEvent::Joined { channel, .. }
+            | ServerEvent::Parted { channel, .. } => Some(channel),
+            // `Emoticon` świadomie bez filtra: lista emotek dotyczy jedynego kanału klienta.
+            _ => None,
         }
     }
 
     pub fn apply(&mut self, ev: &ServerEvent, now: Instant) {
+        if let Some(target) = Self::event_channel(ev)
+            && target.to_lowercase() != self.name.to_lowercase()
+        {
+            return;
+        }
         match ev {
             ServerEvent::Message(line) => self.on_message(line, now),
             ServerEvent::Embed { msgid, embed, .. } => {
@@ -96,78 +164,92 @@ impl Channel {
             ServerEvent::Emoticon { action, emote, .. } => self.emotes.apply(action, emote.clone()),
             ServerEvent::Names { entries, .. } => {
                 for (nick, prefix) in entries {
-                    let info = self.users.entry(nick.clone()).or_default();
+                    let info = self.users.entry(user_key(nick)).or_default();
+                    info.nick = nick.clone();
                     info.modes = prefix.clone();
                 }
             }
             ServerEvent::Mode { change, nick: Some(nick), .. } => self.on_mode(change, nick),
             ServerEvent::Joined { nick, channel_id, .. } => {
-                self.users.entry(nick.clone()).or_default().last_active = Some(now);
-                if nick == &self.my_nick || self.my_nick.is_empty() {
-                    self.my_nick = nick.clone();
+                if !nick.is_empty() {
+                    let info = self.users.entry(user_key(nick)).or_default();
+                    info.nick = nick.clone();
+                    info.last_active = Some(now);
+                    // `my_nick` ustawia `Ready`; tu tylko normalizujemy wielkość liter własnego nicka.
+                    if nick.eq_ignore_ascii_case(&self.my_nick) {
+                        self.my_nick = nick.clone();
+                    }
                 }
                 if channel_id.is_some() && self.id.is_none() {
                     self.id = *channel_id;
                 }
             }
-            ServerEvent::Parted { nick, .. } => {
-                self.users.remove(nick);
+            ServerEvent::Parted { nick, .. } | ServerEvent::Quit { nick } => {
+                self.users.remove(&user_key(nick));
             }
             ServerEvent::NickChanged { old, new } => {
-                if let Some(info) = self.users.remove(old) {
-                    self.users.insert(new.clone(), info);
+                if let Some(mut info) = self.users.remove(&user_key(old)) {
+                    info.nick = new.clone();
+                    self.users.insert(user_key(new), info);
                 }
-                if *old == self.my_nick {
+                if old.eq_ignore_ascii_case(&self.my_nick) {
                     self.my_nick = new.clone();
                 }
             }
             ServerEvent::Blocks(list) => {
-                self.blocked = list.iter().cloned().collect();
+                self.blocked = list.iter().map(|n| user_key(n)).collect();
             }
             _ => {}
         }
     }
 
     fn on_message(&mut self, line: &ChatLine, now: Instant) {
-        // Echo własnej wiadomości: zamienia oczekującą pozycję w potwierdzoną.
+        let msg_time = message_time(line.msgid.as_deref());
+        let rank = self.users.get(&user_key(&line.nick)).and_then(|u| rank_from_prefix(&u.modes));
+        // Echo własnej wiadomości: zamienia oczekującą pozycję w potwierdzoną, zachowując metadane z serwera.
         if let Some(label) = &line.label {
             self.outbox.confirm(label);
+            // Echo, którego `msgid` już mamy (np. z historii REST): oczekującą pozycję usuwamy,
+            // zamiast nadawać jej zduplikowane id.
+            if let Some(id) = &line.msgid
+                && self.timeline.get(id).is_some()
+                && let Some(pending) = self.timeline.by_label_mut(label)
+            {
+                let tmp = format!("pending-dup:{label}");
+                pending.id = Some(tmp.clone());
+                self.timeline.remove(&tmp);
+                return;
+            }
             if let Some(m) = self.timeline.by_label_mut(label) {
                 m.id = line.msgid.clone();
                 m.state = MessageState::Confirmed;
+                m.time = msg_time;
                 m.nick = line.nick.clone();
+                m.color = line.color;
+                m.badges = Badges::from_tags(line.subscription.as_ref(), line.gifter.as_ref());
+                m.badges.rank = rank;
+                if !line.attachments.is_empty() {
+                    m.attachments = line.attachments.clone();
+                }
                 m.text = line.text.clone();
+                take_orphans(&mut self.orphans, m);
                 m.touch();
                 return;
             }
         }
-        if self.blocked.contains(&line.nick) {
+        if self.blocked.contains(&user_key(&line.nick)) {
             return;
         }
         if let Some(id) = &line.msgid && self.timeline.get(id).is_some() {
             return;
         }
-        let mut msg = Message::from_chat_line(line, Utc::now());
-        msg.badges.rank = self.users.get(&line.nick).and_then(|u| rank_from_prefix(&u.modes));
-        if let Some(info) = self.users.get_mut(&line.nick) {
+        let mut msg = Message::from_chat_line(line, msg_time);
+        msg.badges.rank = rank;
+        if let Some(info) = self.users.get_mut(&user_key(&line.nick)) {
             info.last_active = Some(now);
         }
-        self.attach_orphans(&mut msg);
+        take_orphans(&mut self.orphans, &mut msg);
         self.timeline.push(msg);
-    }
-
-    fn attach_orphans(&mut self, msg: &mut Message) {
-        let Some(id) = msg.id.clone() else { return };
-        let mut keep = Vec::with_capacity(self.orphans.len());
-        for (t, o) in self.orphans.drain(..) {
-            match o {
-                Orphan::Embed { msgid, embed } if msgid == id => msg.embeds.push(embed),
-                Orphan::Attachment { msgid, attachment } if msgid == id => msg.attachments.push(attachment),
-                other => keep.push((t, other)),
-            }
-        }
-        self.orphans = keep;
-        msg.touch();
     }
 
     fn clear_message(&mut self, msgid: &str) {
@@ -195,7 +277,10 @@ impl Channel {
                 'v' => '+',
                 _ => continue,
             };
-            let info = self.users.entry(nick.to_string()).or_default();
+            let info = self.users.entry(user_key(nick)).or_default();
+            if info.nick.is_empty() {
+                info.nick = nick.to_string();
+            }
             if adding {
                 if !info.modes.contains(prefix) {
                     info.modes.push(prefix);
@@ -206,20 +291,52 @@ impl Channel {
         }
     }
 
-    /// Wysyła tekst przez kolejkę: dodaje pozycję `Pending` i zwraca linię IRC.
+    /// Wysyła tekst przez kolejkę: dodaje pozycję `Pending` i zwraca linie IRC.
+    /// Wrapper na `compose_ex` bez informacji o obcięciu.
     /// `None`, gdy nie wolno jeszcze wysłać (odstęp) albo tekst jest pusty.
-    pub fn compose(&mut self, text: &str, reply_to: Option<&str>, now: Instant) -> Option<String> {
+    pub fn compose(&mut self, text: &str, reply_to: Option<&str>, now: Instant) -> Option<Vec<String>> {
+        self.compose_ex(text, reply_to, now).map(|c| c.lines)
+    }
+
+    /// Jak `compose`, ale zwraca też `truncated`. `BATCH multiline` tylko, gdy serwer go potwierdził
+    /// (`set_caps`) i tekst mieści się w jego limitach; inaczej tekst jest obcinany (do jednej linii
+    /// ≤ `SINGLE_LINE_MAX`, gdy brak `multiline`). Nieprawidłowe `reply_to` pomija tag `+reply`.
+    pub fn compose_ex(&mut self, text: &str, reply_to: Option<&str>, now: Instant) -> Option<Composed> {
         if !self.outbox.can_send(now) {
             return None;
         }
-        let flat: String = text.split(['\r', '\n']).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let flat: String = text
+            .split(['\r', '\n'])
+            .map(|part| part.chars().filter(|c| !c.is_control()).collect::<String>())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         if flat.is_empty() {
             return None;
         }
-        let body = truncate_utf8(&flat, MAX_SEND_BYTES);
+        let mut limit = MAX_SEND_BYTES;
+        let multiline = self.multiline.filter(|l| l.max_bytes > 0 && l.max_lines > 0);
+        match multiline {
+            Some(l) => limit = limit.min(l.max_bytes).min(l.max_lines.saturating_mul(SINGLE_LINE_MAX)),
+            None => limit = SINGLE_LINE_MAX,
+        }
+        let mut body = truncate_utf8(&flat, limit);
+        let mut truncated = body.len() < flat.len();
+        // Kawałki na granicach znaków mogą być krótsze niż 400 B, więc liczbę linii sprawdzamy po podziale.
+        let mut chunks: Vec<String> = chunk_utf8(&body, SINGLE_LINE_MAX).into_iter().map(str::to_string).collect();
+        if let Some(l) = multiline
+            && chunks.len() > l.max_lines
+        {
+            chunks.truncate(l.max_lines);
+            body = chunks.concat();
+            truncated = true;
+        }
         let label = self.outbox.new_label();
         self.outbox.mark_sent(&label, now);
 
+        // Id odpowiedzi pochodzi z danych serwera (historia REST), więc trafia do tagu tylko po walidacji.
+        let reply_to = reply_to.filter(|id| valid_reply_id(id));
         let reply = reply_to.and_then(|id| self.timeline.get(id)).map(|m| ReplyRef {
             id: m.id.clone().unwrap_or_default(),
             nick: Some(m.nick.clone()),
@@ -227,7 +344,21 @@ impl Channel {
             deleted: false,
         });
         let reply_tag = reply_to.map(|id| format!(";+reply={id}")).unwrap_or_default();
-        let line = format!("@label={label}{reply_tag} PRIVMSG {} :{body}", self.name);
+        let lines = if body.len() <= SINGLE_LINE_MAX {
+            vec![format!("@label={label}{reply_tag} PRIVMSG {} :{body}", self.name)]
+        } else {
+            let mut batch = Vec::new();
+            batch.push(format!("@label={label}{reply_tag} BATCH +{label} multiline {}", self.name));
+            for (idx, part) in chunks.iter().enumerate() {
+                if idx == 0 {
+                    batch.push(format!("@batch={label} PRIVMSG {} :{part}", self.name));
+                } else {
+                    batch.push(format!("@batch={label};multiline-concat PRIVMSG {} :{part}", self.name));
+                }
+            }
+            batch.push(format!("BATCH -{label}"));
+            batch
+        };
 
         let mut msg = Message::from_chat_line(
             &ChatLine {
@@ -250,7 +381,7 @@ impl Channel {
         msg.reply = reply;
         msg.state = MessageState::Pending { sent: now };
         self.timeline.push(msg);
-        Some(line)
+        Some(Composed { lines, truncated })
     }
 
     /// Upływ czasu: oczekujące bez echa → `Failed`, stare sieroty usuwane.
@@ -268,7 +399,7 @@ impl Channel {
     /// Nicki od najbardziej aktywnych (do dopełniania klawiszem Tab).
     pub fn nicks_by_activity(&self) -> Vec<&str> {
         let mut nicks: Vec<(&str, Option<Instant>)> =
-            self.users.iter().map(|(n, i)| (n.as_str(), i.last_active)).collect();
+            self.users.values().map(|i| (i.nick.as_str(), i.last_active)).collect();
         nicks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         nicks.into_iter().map(|(n, _)| n).collect()
     }
@@ -277,6 +408,39 @@ impl Channel {
     pub fn orphan_count(&self) -> usize {
         self.orphans.len()
     }
+}
+
+fn take_orphans(orphans: &mut Vec<(Instant, Orphan)>, msg: &mut Message) {
+    let Some(id) = msg.id.clone() else { return };
+    let mut keep = Vec::with_capacity(orphans.len());
+    for (t, o) in orphans.drain(..) {
+        match o {
+            Orphan::Embed { msgid, embed } if msgid == id => msg.embeds.push(embed),
+            Orphan::Attachment { msgid, attachment } if msgid == id => msg.attachments.push(attachment),
+            other => keep.push((t, other)),
+        }
+    }
+    *orphans = keep;
+    msg.touch();
+}
+
+/// Dzieli tekst UTF-8 na kawałki o długości ≤ `max` bajtów na granicy znaków.
+fn chunk_utf8(s: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while !rest.is_empty() {
+        if rest.len() <= max {
+            out.push(rest);
+            break;
+        }
+        let mut end = max;
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
 }
 
 /// Przycina do `max` bajtów na granicy znaku.
@@ -325,6 +489,7 @@ mod tests {
             image: None,
             player_url: None,
             video_url: None,
+            audio_url: None,
             quoted: None,
         }
     }
@@ -336,19 +501,31 @@ mod tests {
     }
 
     #[test]
-    fn echo_with_label_confirms_pending() {
+    fn echo_with_label_confirms_pending_with_metadata_and_orphans() {
         let mut c = chan();
         let t0 = Instant::now();
+        c.apply(&ServerEvent::Names { channel: "#pancernik".into(), entries: vec![("Wotan91".into(), "@".into())] }, t0);
         let out = c.compose("hej", None, t0).unwrap();
-        let label = out.split(' ').next().unwrap().trim_start_matches("@label=").to_string();
+        assert_eq!(out.len(), 1);
+        let label = out[0].split(' ').next().unwrap().trim_start_matches("@label=").to_string();
         assert_eq!(c.timeline.len(), 1);
-        let mut echo = line("m-echo", "Wotan91", "hej");
+        // Embed przyszedł przed echem.
+        c.apply(&ServerEvent::Embed { channel: "#pancernik".into(), msgid: "9a3c1759-f0e6-11f1-8aa0-6df85ec12e95".into(), embed: embed() }, t0);
+        let mut echo = line("9a3c1759-f0e6-11f1-8aa0-6df85ec12e95", "Wotan91", "hej");
         echo.label = Some(label);
+        echo.color = Some((0xA8, 0x13, 0xFF));
+        echo.subscription = Some(crate::poorchat::tags::Subscription { months: 12, badge: Some(3) });
         c.apply(&ServerEvent::Message(echo), t0);
         assert_eq!(c.timeline.len(), 1);
         let m = c.timeline.iter().next().unwrap();
         assert_eq!(m.state, MessageState::Confirmed);
-        assert_eq!(m.id.as_deref(), Some("m-echo"));
+        assert_eq!(m.color, Some((0xA8, 0x13, 0xFF)));
+        assert_eq!(m.badges.rank, Some('o'));
+        assert_eq!(m.badges.sub_months, Some(12));
+        assert_eq!(m.embeds.len(), 1);
+        assert_eq!(c.orphan_count(), 0);
+        // Czas z UUIDv1 `msgid_time`, nie z lokalnego zegara.
+        assert_eq!(m.time.format("%Y-%m-%d").to_string(), "2026-12-05");
     }
 
     #[test]
@@ -436,15 +613,69 @@ mod tests {
     }
 
     #[test]
-    fn compose_escapes_nothing_and_rejects_newlines() {
+    fn clear_user_ignores_nick_case() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Message(line("m1", "Nick1", "a")), t0);
+        c.apply(&ServerEvent::Message(line("m2", "nick2", "b")), t0);
+        c.apply(&ServerEvent::ClearUser { channel: "#pancernik".into(), nick: "NICK1".into() }, t0);
+        assert!(c.timeline.get("m1").is_none());
+        assert!(c.timeline.get("m2").is_some());
+    }
+
+    #[test]
+    fn blocked_nick_ignores_case() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Blocks(vec!["Spamer".into()]), t0);
+        c.apply(&ServerEvent::Message(line("m1", "SPAMER", "a")), t0);
+        c.apply(&ServerEvent::Message(line("m2", "spamer", "b")), t0);
+        c.apply(&ServerEvent::Message(line("m3", "Ktos", "c")), t0);
+        assert!(c.timeline.get("m1").is_none() && c.timeline.get("m2").is_none());
+        assert!(c.timeline.get("m3").is_some());
+    }
+
+    #[test]
+    fn channel_name_matches_case_insensitively_for_non_ascii() {
+        let mut c = Channel::new("#Łódź".into());
+        let t0 = Instant::now();
+        let mut l = line("m1", "nick1", "cześć");
+        l.target = "#łódź".into();
+        c.apply(&ServerEvent::Message(l), t0);
+        assert!(c.timeline.get("m1").is_some(), "kanał z inną wielkością znaków nie-ASCII ma pasować");
+        let mut other = line("m2", "nick1", "x");
+        other.target = "#inny".into();
+        c.apply(&ServerEvent::Message(other), t0);
+        assert!(c.timeline.get("m2").is_none());
+    }
+
+    #[test]
+    fn compose_escapes_nothing_and_uses_batch_for_long() {
         let mut c = chan();
         let t0 = Instant::now();
         let out = c.compose("pierwsza\nDruga", None, t0).unwrap();
-        assert!(out.ends_with(":pierwsza Druga"), "{out}");
+        assert_eq!(out.len(), 1);
+        assert!(out[0].ends_with(":pierwsza Druga"), "{out:?}");
         assert!(c.compose("   ", None, t0 + Duration::from_secs(1)).is_none());
+        c.set_caps(&ml_caps(4096, 24));
         let long = "ż".repeat(5000);
         let out = c.compose(&long, None, t0 + Duration::from_secs(2)).unwrap();
-        assert!(out.len() <= MAX_SEND_BYTES + 100);
+        assert!(out.len() > 3, "długa wiadomość powinna iść jako BATCH multiline: {out:?}");
+        assert!(out[0].contains("BATCH +") && out[0].contains("multiline #pancernik"));
+        assert!(out.last().unwrap().starts_with("BATCH -"));
+        assert!(out[1..out.len() - 1].iter().all(|l| l.len() <= 512));
+    }
+
+    #[test]
+    fn compose_strips_control_chars_including_ctcp_and_nul() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        let out = c.compose("\x01ACTION\x01 hej\0\x1b[31m", None, t0).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].ends_with(":ACTION hej[31m"), "{out:?}");
+        assert!(!out[0].contains(['\x01', '\0', '\x1b']));
+        // Same znaki sterujące = pusta wiadomość (odrzucona przed wysłaniem).
+        assert!(c.compose("\x00\x01\x07", None, t0 + Duration::from_secs(1)).is_none());
     }
 
     #[test]
@@ -454,5 +685,222 @@ mod tests {
         c.apply(&ServerEvent::Names { channel: "#pancernik".into(), entries: vec![("nick1".into(), "~".into())] }, t0);
         c.apply(&ServerEvent::Message(line("m1", "nick1", "x")), t0);
         assert_eq!(c.timeline.get("m1").unwrap().badges.rank, Some('q'));
+    }
+
+    fn ml_caps(max_bytes: usize, max_lines: usize) -> Caps {
+        Caps {
+            acked: vec!["multiline".into()],
+            multiline: Some(MultilineLimits { max_bytes, max_lines }),
+        }
+    }
+
+    fn label_of(first_line: &str) -> String {
+        first_line.split(' ').next().unwrap().trim_start_matches("@label=").split(';').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn long_text_without_multiline_cap_is_cut_to_one_line() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        let long = "a".repeat(1000);
+        let out = c.compose_ex(&long, None, t0).unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.lines.len(), 1, "{:?}", out.lines);
+        assert!(!out.lines[0].contains("BATCH"));
+        assert!(out.lines[0].ends_with(&format!(":{}", "a".repeat(SINGLE_LINE_MAX))));
+        // Pending pokazuje to, co faktycznie poszło.
+        assert_eq!(c.timeline.iter().next().unwrap().text.len(), SINGLE_LINE_MAX);
+        // Wrapper `compose` zachowuje stare API.
+        assert_eq!(c.compose(&long, None, t0 + Duration::from_secs(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn short_text_is_not_truncated() {
+        let mut c = chan();
+        let out = c.compose_ex("krótko", None, Instant::now()).unwrap();
+        assert!(!out.truncated);
+    }
+
+    #[test]
+    fn multiline_cap_enables_batch_within_limits() {
+        let mut c = chan();
+        c.set_caps(&ml_caps(4096, 24));
+        let out = c.compose_ex(&"b".repeat(1000), None, Instant::now()).unwrap();
+        assert!(!out.truncated);
+        assert!(out.lines[0].contains("BATCH +") && out.lines.last().unwrap().starts_with("BATCH -"));
+    }
+
+    #[test]
+    fn multiline_limits_truncate_bytes_and_lines() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.set_caps(&ml_caps(1000, 24));
+        let out = c.compose_ex(&"c".repeat(1500), None, t0).unwrap();
+        assert!(out.truncated);
+        assert_eq!(c.timeline.iter().next().unwrap().text.len(), 1000);
+        // Limit linii: 2 linie po 400 B; 3-bajtowe znaki dają krótsze kawałki, ale nie więcej linii.
+        c.set_caps(&ml_caps(4096, 2));
+        let out = c.compose_ex(&"€".repeat(500), None, t0 + Duration::from_secs(1)).unwrap();
+        assert!(out.truncated);
+        let body_lines = out.lines.iter().filter(|l| l.contains("PRIVMSG")).count();
+        assert!(body_lines <= 2, "{:?}", out.lines);
+    }
+
+    #[test]
+    fn multiline_line_limit_cuts_chunks_of_multibyte_text() {
+        let mut c = chan();
+        // 3-bajtowe znaki: limit bajtów (3 * 400 = 1200) mieści 400 znaków, ale kawałki po <= 400 B
+        // mają po 399 B, więc wychodzą 4 kawałki; limit linii (3) musi je przyciąć (`chunks.truncate`).
+        c.set_caps(&ml_caps(4096, 3));
+        let out = c.compose_ex(&"€".repeat(500), None, Instant::now()).unwrap();
+        assert!(out.truncated);
+        let body_lines = out.lines.iter().filter(|l| l.contains("PRIVMSG")).count();
+        assert_eq!(body_lines, 3, "{:?}", out.lines);
+        assert_eq!(c.timeline.iter().next().unwrap().text.len(), 3 * 399);
+    }
+
+    #[test]
+    fn multiline_zero_limits_are_ignored_like_missing_cap() {
+        for (bytes, lines) in [(0, 0), (0, 24), (4096, 0)] {
+            let mut c = chan();
+            c.set_caps(&ml_caps(bytes, lines));
+            let out = c.compose_ex(&"e".repeat(300), None, Instant::now()).unwrap();
+            assert!(!out.truncated, "limity {bytes}/{lines}");
+            assert_eq!(out.lines.len(), 1, "limity {bytes}/{lines}: zwykły PRIVMSG zamiast BATCH");
+            assert!(out.lines[0].ends_with(&format!(":{}", "e".repeat(300))), "{:?}", out.lines);
+        }
+        // Ten sam tekst przy sensownych limitach i długim tekście idzie jako BATCH.
+        let mut c = chan();
+        c.set_caps(&ml_caps(4096, 24));
+        let out = c.compose_ex(&"e".repeat(1000), None, Instant::now()).unwrap();
+        assert!(out.lines.len() > 1 && !out.truncated);
+    }
+
+    #[test]
+    fn caps_reset_removes_multiline() {
+        let mut c = chan();
+        c.set_caps(&ml_caps(4096, 24));
+        c.set_caps(&Caps::default());
+        let out = c.compose_ex(&"d".repeat(1000), None, Instant::now()).unwrap();
+        assert!(out.truncated && out.lines.len() == 1);
+    }
+
+    #[test]
+    fn reply_id_is_validated_before_tag() {
+        let t0 = Instant::now();
+        let uuid = "9a3c1759-f0e6-11f1-8aa0-6df85ec12e95";
+        let mut c = chan();
+        let out = c.compose("hej", Some(uuid), t0).unwrap();
+        assert!(out[0].starts_with(&format!("@label={};+reply={uuid} PRIVMSG", label_of(&out[0]))), "{out:?}");
+        let too_long = "a".repeat(65);
+        let bad = ["a b", "a;b", "a\r\nQUIT", "a\nb", "", "a=b", "zażółć", too_long.as_str()];
+        for (i, id) in bad.iter().enumerate() {
+            let out = c.compose("hej", Some(id), t0 + Duration::from_secs(i as u64 + 1)).unwrap();
+            assert_eq!(out.len(), 1);
+            assert!(!out[0].contains("+reply"), "id {id:?}: {out:?}");
+            assert!(!out[0].contains('\n') && !out[0].contains('\r'));
+        }
+        let ok64 = "a".repeat(64);
+        let out = c.compose("hej", Some(&ok64), t0 + Duration::from_secs(20)).unwrap();
+        assert!(out[0].contains(&format!("+reply={ok64}")));
+    }
+
+    #[test]
+    fn users_are_case_insensitive() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Names { channel: "#pancernik".into(), entries: vec![("Nick1".into(), "@".into())] }, t0);
+        c.apply(&ServerEvent::Joined { channel: "#pancernik".into(), nick: "NICK1".into(), channel_id: None }, t0);
+        assert_eq!(c.users.len(), 1);
+        c.apply(&ServerEvent::Message(line("m1", "nick1", "x")), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().badges.rank, Some('o'));
+        c.apply(&ServerEvent::Mode { channel: "#pancernik".into(), change: "+v".into(), nick: Some("NiCk1".into()) }, t0);
+        assert_eq!(c.users.len(), 1);
+        assert!(c.users.values().next().unwrap().modes.contains('+'));
+        c.apply(&ServerEvent::NickChanged { old: "NICK1".into(), new: "Nowy".into() }, t0);
+        assert_eq!(c.nicks_by_activity(), vec!["Nowy"]);
+        c.apply(&ServerEvent::Quit { nick: "nowy".into() }, t0);
+        assert!(c.users.is_empty());
+        c.apply(&ServerEvent::Names { channel: "#pancernik".into(), entries: vec![("Abc".into(), String::new())] }, t0);
+        c.apply(&ServerEvent::Parted { channel: "#pancernik".into(), nick: "aBC".into() }, t0);
+        assert!(c.users.is_empty());
+    }
+
+    #[test]
+    fn own_nick_change_is_case_insensitive() {
+        let mut c = chan();
+        c.apply(&ServerEvent::NickChanged { old: "wotan91".into(), new: "Wotan92".into() }, Instant::now());
+        assert_eq!(c.my_nick, "Wotan92");
+    }
+
+    #[test]
+    fn events_from_other_channels_are_ignored() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        let mut other = line("x1", "nick1", "obce");
+        other.target = "#inny".into();
+        c.apply(&ServerEvent::Message(other), t0);
+        c.apply(&ServerEvent::Names { channel: "#inny".into(), entries: vec![("obcy".into(), "@".into())] }, t0);
+        c.apply(&ServerEvent::ClearMessage { channel: "#inny".into(), msgid: "x1".into() }, t0);
+        assert!(c.timeline.is_empty() && c.users.is_empty());
+        // Wielkość liter nazwy kanału nie ma znaczenia.
+        let mut same = line("x2", "nick1", "swoje");
+        same.target = "#PANCERNIK".into();
+        c.apply(&ServerEvent::Message(same), t0);
+        assert_eq!(c.timeline.len(), 1);
+    }
+
+    #[test]
+    fn joined_does_not_assign_my_nick_to_strangers() {
+        let mut c = Channel::new("#pancernik".into());
+        c.apply(&ServerEvent::Joined { channel: "#pancernik".into(), nick: "Obcy".into(), channel_id: None }, Instant::now());
+        assert_eq!(c.my_nick, "");
+        assert_eq!(c.users.len(), 1);
+    }
+
+    #[test]
+    fn echo_with_msgid_from_history_drops_pending_instead_of_duplicating() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        let id = "9a3c1759-f0e6-11f1-8aa0-6df85ec12e95";
+        // Historia REST dostarczyła już tę wiadomość.
+        c.timeline.merge_history(vec![Message::from_chat_line(&line(id, "Wotan91", "hej"), Utc::now())]);
+        let out = c.compose("hej", None, t0).unwrap();
+        assert_eq!(c.timeline.len(), 2);
+        let mut echo = line(id, "Wotan91", "hej");
+        echo.label = Some(label_of(&out[0]));
+        c.apply(&ServerEvent::Message(echo), t0);
+        assert_eq!(c.timeline.len(), 1);
+        assert_eq!(c.timeline.iter().filter(|m| m.id.as_deref() == Some(id)).count(), 1);
+        assert!(c.timeline.iter().all(|m| m.state == MessageState::Confirmed));
+    }
+
+    /// UUIDv1 z zadanego czasu (do testów zegara).
+    fn uuid_v1_at(t: DateTime<Utc>) -> String {
+        const UNIX_OFFSET: u64 = 0x01B2_1DD2_1381_4000;
+        let ticks = t.timestamp() as u64 * 10_000_000 + UNIX_OFFSET;
+        format!(
+            "{:08x}-{:04x}-{:04x}-8aa0-6df85ec12e95",
+            ticks & 0xffff_ffff,
+            (ticks >> 32) & 0xffff,
+            ((ticks >> 48) & 0x0fff) | 0x1000
+        )
+    }
+
+    #[test]
+    fn msgid_time_from_the_future_is_clamped() {
+        let mut c = chan();
+        let far = Utc::now() + chrono::Duration::days(3650);
+        let id = uuid_v1_at(far);
+        assert!(msgid_time(&id).unwrap() > Utc::now() + chrono::Duration::days(3000), "pomocnik uuid");
+        c.apply(&ServerEvent::Message(line(&id, "nick1", "z przyszłości")), Instant::now());
+        let t = c.timeline.get(&id).unwrap().time;
+        assert!(t <= Utc::now() + chrono::Duration::minutes(5) + chrono::Duration::seconds(1), "{t}");
+        // Niewielkie wyprzedzenie zegara (< 5 min) zostaje bez zmian.
+        let near = Utc::now() + chrono::Duration::minutes(2);
+        let id2 = uuid_v1_at(near);
+        c.apply(&ServerEvent::Message(line(&id2, "nick1", "blisko")), Instant::now());
+        let t2 = c.timeline.get(&id2).unwrap().time;
+        assert!((t2 - near).num_seconds().abs() <= 1);
     }
 }

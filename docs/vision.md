@@ -22,9 +22,8 @@ a odznak, kolorów, ankiet i przypiętych wiadomości nie ma wcale.
 - Pełna zgodność wizualna z klientem WWW.
 
 ## Ograniczenia
-- **Środowisko:** WSL2 + Windows Terminal 1.25.3131 (Sixel dostępny od wersji 1.22),
-  `TERM=xterm-256color`. Brak protokołu graficznego Kitty i iTerm2.
-- **Budżet RAM:** docelowo < 50 MB razem z pamięcią podręczną obrazków.
+- **Środowiska:** macOS (Ghostty, Kitty, WezTerm, iTerm2, Terminal.app), Linux (Kitty, Ghostty, WezTerm, foot, półbloki) oraz WSL2 + Windows Terminal ≥ 1.22 (Sixel). Automatyczny wybór protokołu graficznego z bezpiecznym fallbackiem do półbloków Unicode ([ADR-0007](adr/0007-cross-platform-macos-linux.md)). W WSL2: `TERM=xterm-256color`.
+- **Budżet RAM:** docelowo < 50 MB razem z pamięcią podręczną obrazków (polityka cache: [ADR-0009](adr/0009-cache-and-resource-limits.md), *Proposed*).
 - **Historia tylko przez REST:** Poorchat nie ogłasza CAP `chathistory`, ale API klienta WWW zwraca
   ostatnie 50 wiadomości kanału bez logowania, a starsze strony po zalogowaniu (research 09).
 - **Protokół częściowo niestandardowy:** rozszerzenia `poorchat.net/*` nie mają publicznej

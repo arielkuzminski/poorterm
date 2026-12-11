@@ -9,14 +9,14 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 |---|---|---|---|---|
 | 01 | [Protokół i znaczniki](01-protocol-and-tags.md) | zakończony | M1 | 0002 |
 | 02 | [Odpowiedzi](02-replies.md) | zakończony | M1 | — |
-| 03 | [Emotki](03-emotes.md) | zakończony | M3 | 0006 |
+| 03 | [Emotki](03-emotes.md) | zakończony | M3 | 0006, 0008 |
 | 04 | [Obrazki i załączniki](04-images-and-attachments.md) | zakończony | M2 | 0003 |
 | 05 | [Filmy i osadzenia](05-video-and-embeds.md) | zakończony | M4 | 0004 |
 | 06 | [Odznaki, kolory, subskrypcje](06-badges-colors-subscriptions.md) | zakończony | M1 | — |
 | 07 | [Ankiety, przypięte, status, moderacja](07-polls-pins-status-moderation.md) | zakończony | M5 | — |
-| 08 | [Grafika w terminalu](08-terminal-graphics.md) | zakończony | M2 | 0002, 0003 |
+| 08 | [Grafika w terminalu](08-terminal-graphics.md) | zakończony | M2 | 0002, 0003, 0007 |
 | 09 | [Logowanie i sesja](09-auth-and-session.md) | zakończony | M1 | 0005 |
-| 10 | [Wzmianki, odpowiedzi do mnie i dźwięk](10-mentions-and-sound.md) | szkielet | M1 | 0007 (planowany) |
+| 10 | [Wzmianki, odpowiedzi do mnie i dźwięk](10-mentions-and-sound.md) | szkielet | M1 | 0010 (planowany) |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |

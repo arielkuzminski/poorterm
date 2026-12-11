@@ -42,12 +42,29 @@ impl Badges {
 
 /// Ranga z prefiksu nicka w `NAMES` albo z trybu `MODE`.
 pub fn rank_from_prefix(prefix: &str) -> Option<char> {
-    prefix.chars().find_map(|c| match c {
-        '~' => Some('q'),
-        '@' => Some('o'),
-        '%' => Some('h'),
-        _ => None,
-    })
+    if prefix.contains('~') {
+        Some('q')
+    } else if prefix.contains('@') {
+        Some('o')
+    } else if prefix.contains('%') {
+        Some('h')
+    } else {
+        None
+    }
+}
+
+/// Ranga z pola `user_status` w historii REST (np. `"h,v"`, `"o,v"`, `"q"`).
+pub fn rank_from_status(status: &str) -> Option<char> {
+    let mut best: Option<char> = None;
+    for part in status.split(',').map(str::trim) {
+        match part {
+            "q" | "~" => return Some('q'),
+            "o" | "@" => best = Some('o'),
+            "h" | "%" if best.is_none() => best = Some('h'),
+            _ => {}
+        }
+    }
+    best
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +89,7 @@ pub struct Message {
     pub embeds: Vec<Embed>,
     pub state: MessageState,
     pub is_notice: bool,
+    pub spoiler_revealed: bool,
     /// Podbijany przy każdej zmianie; unieważnia cache układu.
     pub rev: u64,
 }
@@ -96,18 +114,21 @@ impl Message {
             embeds: Vec::new(),
             state: MessageState::Confirmed,
             is_notice: l.is_notice,
+            spoiler_revealed: false,
             rev: 0,
         }
     }
 
     pub fn from_history(h: &HistoryItem) -> Self {
+        let mut badges = Badges::from_tags(h.subscription.as_ref(), h.gifter.as_ref());
+        badges.rank = rank_from_status(&h.user_status);
         Self {
             id: Some(h.id.clone()),
             label: None,
             time: h.created_at,
             nick: h.nick.clone().unwrap_or_else(|| String::from("(konto usunięte)")),
             color: h.color,
-            badges: Badges::from_tags(h.subscription.as_ref(), h.gifter.as_ref()),
+            badges,
             text: h.text.clone(),
             reply: h.reply.as_ref().map(|r| ReplyRef {
                 id: r.id.clone(),
@@ -119,6 +140,7 @@ impl Message {
             embeds: h.embeds.clone(),
             state: MessageState::Confirmed,
             is_notice: h.is_notice,
+            spoiler_revealed: false,
             rev: 0,
         }
     }
@@ -143,5 +165,9 @@ mod tests {
         let b = Badges::from_tags(Some(&sub), None);
         assert_eq!(b.sub_months, Some(43));
         assert_eq!(b.gifts, None);
+        assert_eq!(rank_from_status("h,v"), Some('h'));
+        assert_eq!(rank_from_status("v,o,h"), Some('o'));
+        assert_eq!(rank_from_status("q"), Some('q'));
+        assert_eq!(rank_from_status("v"), None);
     }
 }

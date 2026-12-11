@@ -1,31 +1,40 @@
-# Znane problemy po testach (2026-12-09)
+# Znane problemy
 
-Uwagi z testów na żywo. Każdy punkt ma stan z kodu i to, czego brakuje, żeby ruszyć dalej.
-Funkcje implementujemy dopiero po notatce w `research/` ze statusem „zakończony” i ADR w statusie *Accepted* (`CLAUDE.md`).
+Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dopiero po notatce w `research/` ze statusem „zakończony” i ADR w statusie *Accepted* (`CLAUDE.md`).
 
-## 1. Brak dźwięku przy wzmiance i odpowiedzi do mnie
+## Otwarte
 
+### Brak dźwięku przy wzmiance i odpowiedzi do mnie
 - **Oczekiwane:** jak w przeglądarce, czat pipczy, gdy ktoś oznaczy mój nick albo odpowie na moją wiadomość.
-- **Stan w kodzie:** brak dzwonka (BEL) i brak wykrywania wzmianki albo odpowiedzi do mnie. Mój nick jest znany po `NetEvent::Ready` (`src/run.rs`, `app.channel.my_nick`), ale nie jest z niego nigdzie korzystane.
-- **Czego brakuje:** notatka w `docs/research/` (jak Poorchat sygnalizuje wzmiankę i odpowiedź, jak wygląda dźwięk w WWW) i ADR o sposobie powiadomienia (BEL albo plik dźwiękowy).
-- **Do ustalenia:** czy wystarczy dzwonek terminala, czy ma być dźwięk w stylu WWW.
+- **Stan:** wykrywanie (`is_addressed_to`, `mentions_nick` w `src/ui/layout.rs`) i wizualne podświetlenie (`MENTION_BG` w `src/ui/chat_view.rs`) są w kodzie; **brak sygnału dźwiękowego**.
+- **Czego brakuje:** dokończenie [research 10](research/10-mentions-and-sound.md) (status „szkielet”) i osobny ADR (planowany 0010).
+- **Do ustalenia:** czy wystarczy dzwonek terminala (`\x07`), czy ma być dźwięk w stylu WWW.
 
-## 2. Pliki audio i wideo („AV” i „V”, do potwierdzenia)
+### Kodowanie UTF-8 na Windowsie
+- **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.
+- **Do uzupełnienia:** objawy (które znaki, w jakiej powłoce).
 
-- **Stan w kodzie:** załącznik wideo jest rozpoznawany (`AttachmentKind::Video`, `src/poorchat/tags.rs`), a embed z polem `video` ma `video_url`. Odtwarzanie jest w M4 (`docs/roadmap.md`). Audio (np. MIDI) jest pokazywane jako `[plik]`.
-- **Do ustalenia:** co dokładnie „nie działa”. Czy chodzi o brak odtwarzania (zaplanowany M4), czy o coś, co powinno się wyświetlić, a nie wyświetla.
+### Niezweryfikowane terminale i platformy
+- Na żywo sprawdzono tylko iTerm2 i Terminal.app (macOS) — to deklaracja autora PR z [ADR-0007](adr/0007-cross-platform-macos-linux.md) i [ADR-0008](adr/0008-animations.md); poprawki po code review nie były ponownie sprawdzane na żywo na macOS ani w iTerm2.
+- Kod `cfg(unix)` (m.in. odczyt odpowiedzi terminala przez `libc::poll`, prawa `0600`) zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04, Rust 1.100.1: 313 testów, `clippy` bez ostrzeżeń); na Windowsie przechodzi 310 testów.
+- Niezweryfikowane: Ghostty, Kitty, WezTerm, foot i tmux. Objawy problemów z obrazkami dopisujemy z nazwą terminala i protokołem (`--protocol`).
 
-## 3. GIF-y i APNG się nie ruszają
+### Ograniczenia znane i świadomie pozostawione (po PR #1)
+- **Przezroczystość animacji dla iTerm2:** animacje konwertowane do GIF-a (APNG, animowany WebP, duży GIF) są spłaszczane na czarne tło (`flatten_on_black` w `src/media.rs`); małe GIF-y wysyłane natywnie i obrazki statyczne zachowują przezroczystość.
+- **Ucinanie animacji:** po przekroczeniu budżetu (koszt `szerokość × wysokość × klatki` > 64 Mpx, 48 klatek, 4 MiB dla miniatury/podglądu albo 512 KiB dla emotki) animacja jest ucinana — traci ogon i zapętla się wcześniej.
+- **`Pool::submit_with_generation`** (pomijanie zadań z wygasłą generacją) jest przetestowane, ale nie używane produkcyjnie.
+- **Kanał zdarzeń do UI jest nieograniczony** (`mpsc::channel`); przy bardzo szybkim strumieniu zdarzeń kolejka może rosnąć.
+- **Log IRC:** `O_NOFOLLOW` zastąpiono sprawdzeniem `symlink_metadata`, które nie jest atomowe (okno wyścigu między sprawdzeniem a otwarciem).
+- **Logowanie tokenem:** jawne odrzucenie tokenu (`AuthRejected`) nie jest wykrywane — serwer milczy, więc kończy się to limitem czasu (`AuthTimeout`, token zostaje zachowany).
+- **Cache dyskowy:** przy kolizji FNV-1a 64 dwóch adresów `.url` i `.bin` mogą się wyścigowo rozjechać; `get` traktuje niezgodny adres jako brak trafienia, więc skutkiem jest ponowne pobranie, nie zły obrazek.
+- **Formatowanie:** `cargo fmt --check` nie przechodzi (dług sprzed PR #1; `main` też).
 
-- **Stan:** zamierzone w v1. Pierwsza klatka jest rysowana, animacja to M4 (`docs/adr/0006-emote-asset-source.md`, linia 68; `src/media.rs`, `decode_representative`).
-- **Status:** znane ograniczenie, nie nowy błąd.
-
-## 4. Obrazki („coś tam nie tak”)
-
-- **Stan:** nieokreślony. Brak szczegółów w zgłoszeniu.
-- **Do uzupełnienia:** co dokładnie widać (puste miejsce, zła wielkość, przycięcie, zniekształcenie) i w jakim terminalu oraz na jakim motywie.
-
-## 5. Kodowanie UTF-8 na Windowsie
-
-- **Stan w kodzie:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP` i `chcp`). Pliki (`config.toml`, token) czytane są jako UTF-8 (`std::fs::read_to_string`).
-- **Do uzupełnienia:** objawy. Czy polskie znaki wyświetlają się źle w konsoli, w PowerShellu czy w pliku konfiguracji, i w jakiej powłoce uruchamiano program.
+## Rozwiązane (jedna linia)
+- Brak podświetlenia wzmianek i własnych wiadomości — zaimplementowane (podświetlenie tła, podkreślony nick).
+- Pliki audio i wideo — obsługiwane (`AttachmentKind::Video`/`Audio`, klawisz `p`, `config.player`; [ADR-0004](adr/0004-video-and-stream-handling.md)).
+- GIF-y i APNG się nie ruszają — odtwarzanie animacji wdrożone ([ADR-0008](adr/0008-animations.md), *Accepted*); limity klatek, pikseli i pamięci wdrożone ([ADR-0009](adr/0009-cache-and-resource-limits.md), *Proposed*).
+- Brak timeoutów połączeń i pobierania — wdrożone (TLS 10 s, DNS 10 s, rejestracja 30 s, HTTP 20 s; [ADR-0009](adr/0009-cache-and-resource-limits.md)).
+- Wiadomości multiline — wdrożone tylko po uzgodnieniu capa `multiline`, bez capa tekst jest obcinany do jednej linii z komunikatem w pasku stanu ([tutorial](tutorial.md)).
+- Wycieki sekretów (hasło w środowisku procesów potomnych, prawa pliku tokenu, kasowanie tokenu przy timeoucie, fallback `LOGIN` po odrzuceniu 4xx) — naprawione ([ADR-0005](adr/0005-credentials-storage.md), aneks).
+- Panika w wątku IRC, historii lub puli obrazków zrywała sesję bez śladu — raportowana teraz zdarzeniem; hook paniki przywraca terminal tylko w wątku głównym.
+- Obrazki „coś tam nie tak” (HiDPI, protokół w iTerm2, fallback w Terminal.app, formaty) — rozwiązane w PR #1; zakres: [ADR-0007](adr/0007-cross-platform-macos-linux.md), polityka limitów: [ADR-0009](adr/0009-cache-and-resource-limits.md) (*Proposed*, wdrożona w kodzie).

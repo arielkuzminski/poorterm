@@ -2,14 +2,15 @@
 name = "poorterm"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 publish = false
-description = "Terminalowy klient Poorchata (Sixel, Windows Terminal)"
+description = "Terminalowy klient Poorchata (Kitty, iTerm2, Sixel, półbloki)"
 
 [dependencies]
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"] }
 crossterm = "0.29"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 ureq = "3"
@@ -20,7 +21,12 @@ base64 = "0.22"
 secrecy = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 unicode-width = "0.2"
+unicode-segmentation = "1"
 rpassword = "7"
+
+# Odczyt odpowiedzi terminala z limitem czasu (poll na stdin); już w drzewie zależności.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 opt-level = 2

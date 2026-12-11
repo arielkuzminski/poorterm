@@ -1,6 +1,7 @@
 # ADR-0003: Protokół wyświetlania obrazków
 
 - **Status:** Accepted (2026-12-05)
+- **Rozszerzony przez:** [ADR-0007](0007-cross-platform-macos-linux.md) (Kitty i iTerm2 obok Sixela, `--protocol`, macOS/Linux) oraz [ADR-0008](0008-animations.md) (animacje zamiast statycznej klatki)
 - **Data:** 2026-12-04
 - **Powiązany research:** [08 — grafika w terminalu](../research/08-terminal-graphics.md)
 

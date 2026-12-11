@@ -5,14 +5,14 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::{
-    chat_view::{Scroll, scroll_by, visible_range},
+    chat_view::{Scroll, scroll_by, scroll_to_msg, visible_range},
     input::{Completer, LineEditor},
     layout::{LayoutCache, LayoutOpts, VisualRow},
 };
 use crate::{
-    event::AppEvent,
     model::{Channel, Message},
     poorchat::{decoder::ServerEvent, tags::AttachmentKind},
+    text::{plain_text, strip_controls, urls_in_text},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,8 +20,9 @@ pub enum Mode {
     Normal,
     /// Wybrana wiadomość (klucz: `id` albo `label`).
     Select { msg_id: String },
-    /// Duży podgląd obrazka: klucz wiadomości, adres obrazka i strona do otwarcia.
-    Preview { key: String, image_url: String, open_url: Option<String> },
+    /// Duży podgląd obrazka: klucz wiadomości, adres obrazka, strona do otwarcia i ewentualny
+    /// błąd pobrania (pokazywany zamiast „ładowanie…").
+    Preview { key: String, image_url: String, open_url: Option<String>, error: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +30,7 @@ pub enum Action {
     SendLine(String),
     Quit,
     OpenUrl(String),
+    OpenPlayer(String),
     LoadOlder,
     FetchFull { key: String, url: String },
     Redraw,
@@ -51,16 +53,39 @@ pub struct App {
     pub new_since_scroll: usize,
 }
 
-/// Adresy w tekście wiadomości (proste rozpoznanie `http(s)://`).
+/// Adresy w tekście wiadomości, osadzeniach i załącznikach (bez duplikatów).
 pub fn urls_of(m: &Message) -> Vec<String> {
-    let mut urls: Vec<String> = m
-        .text
-        .split_whitespace()
-        .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
-        .map(str::to_string)
-        .collect();
-    urls.extend(m.embeds.iter().map(|e| e.url.clone()));
+    let mut urls: Vec<String> = Vec::new();
+    let mut push_unique = |u: String| {
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+    };
+    // Te same adresy i ta sama kolejność co wyświetlane linki (tokenizacja z layoutu).
+    for u in urls_in_text(&m.text) {
+        push_unique(u);
+    }
+    for e in &m.embeds {
+        push_unique(e.url.clone());
+    }
+    for a in &m.attachments {
+        push_unique(a.url.clone());
+    }
     urls
+}
+
+/// Preferowany adres dla zewnętrznego odtwarzacza (wideo/audio, potem pierwszy link).
+pub fn media_url_of(m: &Message) -> Option<String> {
+    m.embeds
+        .iter()
+        .find_map(|e| e.video_url.clone().or_else(|| e.audio_url.clone()))
+        .or_else(|| {
+            m.attachments
+                .iter()
+                .find(|a| matches!(a.kind, AttachmentKind::Video | AttachmentKind::Audio))
+                .map(|a| a.url.clone())
+        })
+        .or_else(|| urls_of(m).into_iter().next())
 }
 
 /// Obrazek wiadomości (załącznik albo osadzenie), do podglądu.
@@ -94,7 +119,7 @@ impl App {
 
     /// Układ wierszy dla aktualnego stanu (przebudowa tylko po zmianach).
     pub fn rows(&mut self) -> &[VisualRow] {
-        self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts)
+        self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick)
     }
 
     /// Zdarzenie serwera; licznik „↓ N nowych” rośnie, gdy nie jesteśmy na dole.
@@ -106,8 +131,43 @@ impl App {
         }
     }
 
-    pub fn on_tick(&mut self, now: Instant) {
+    /// Upływ czasu. Zwraca `true`, gdy zmieniło się coś widocznego (np. oczekująca → nieudana),
+    /// a więc trzeba przerysować ekran.
+    pub fn on_tick(&mut self, now: Instant) -> bool {
+        let before = self.channel.timeline.revision();
         self.channel.tick(now);
+        self.channel.timeline.revision() != before
+    }
+
+    /// Wklejony tekst (bracketed paste): nowe linie i tabulatory → spacje, znaki sterujące
+    /// usunięte; trafia do edytora bez wysyłania i bez dopełniania Tab. Tylko w trybie zwykłym.
+    pub fn on_paste(&mut self, text: &str) {
+        if self.mode != Mode::Normal {
+            return;
+        }
+        let flattened = text.replace("\r\n", " ");
+        let clean = strip_controls(&flattened);
+        if clean.is_empty() {
+            return;
+        }
+        self.completer.reset();
+        let (kept, truncated) = truncate_at_grapheme(&clean, crate::model::channel::MAX_SEND_BYTES);
+        self.editor.insert_str(kept);
+        self.status = if truncated {
+            format!("wklejka obcięta do {} B", crate::model::channel::MAX_SEND_BYTES)
+        } else {
+            String::new()
+        };
+    }
+
+    /// Błąd pobrania pełnego obrazka dla podglądu `key`; ignorowany, gdy podgląd już zamknięto
+    /// albo dotyczy innej wiadomości.
+    pub fn set_preview_error(&mut self, key: &str, msg: &str) {
+        if let Mode::Preview { key: active, error, .. } = &mut self.mode
+            && active == key
+        {
+            *error = Some(strip_controls(msg));
+        }
     }
 
     /// Klucze wiadomości w kolejności wyświetlania (dla wyboru strzałkami).
@@ -126,11 +186,36 @@ impl App {
             .find(|m| m.id.as_deref() == Some(key) || m.label.as_deref() == Some(key))
     }
 
+    fn find_msg_mut(&mut self, key: &str) -> Option<&mut Message> {
+        self.channel
+            .timeline
+            .iter_mut()
+            .find(|m| m.id.as_deref() == Some(key) || m.label.as_deref() == Some(key))
+    }
+
+    fn ensure_selected_visible(&mut self, msg_id: &str) {
+        let height = self.view_height;
+        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
+        self.scroll = scroll_to_msg(&self.scroll, rows, msg_id, height);
+        if self.scroll == Scroll::Bottom {
+            self.new_since_scroll = 0;
+        }
+    }
+
+    /// Przewijanie (np. kółkiem myszy); nie działa w trybie pełnego podglądu.
+    pub fn on_scroll(&mut self, delta: i32) -> Vec<Action> {
+        if matches!(self.mode, Mode::Preview { .. }) {
+            return Vec::new();
+        }
+        self.scroll_page(delta)
+    }
+
     /// Pasek odpowiedzi: `↩ nick: tekst…`.
     pub fn reply_bar(&self) -> Option<String> {
         let key = self.reply_to.as_deref()?;
         let m = self.find_msg(key)?;
-        Some(super::layout::truncate_width(&format!("↩ {}: {}", m.nick, m.text), 60))
+        let text = format!("↩ {}: {}", strip_controls(&m.nick), plain_text(&m.text));
+        Some(super::layout::truncate_width(&text, 60))
     }
 
     pub fn on_key(&mut self, key: KeyEvent, now: Instant, view_height: u16) -> Vec<Action> {
@@ -138,6 +223,10 @@ impl App {
             return Vec::new();
         }
         self.view_height = view_height.max(1);
+        // Ctrl+C kończy program w każdym trybie. AltGr (Windows: Ctrl+Alt) pisze litery, nie skrót.
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT) {
+            return vec![Action::Quit];
+        }
         match self.mode.clone() {
             Mode::Normal => self.normal_key(key, now),
             Mode::Select { msg_id } => self.select_key(key, &msg_id),
@@ -146,14 +235,21 @@ impl App {
     }
 
     fn normal_key(&mut self, key: KeyEvent, now: Instant) -> Vec<Action> {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // AltGr na Windows to Ctrl+Alt: traktujemy jak zwykłe wpisywanie znaku, nie skrót Ctrl.
+        let altgr = key.modifiers.contains(KeyModifiers::CONTROL) && alt;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !altgr;
         if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             self.completer.reset();
         }
         match key.code {
-            KeyCode::Char('c') if ctrl => return vec![Action::Quit],
             KeyCode::Char('w') if ctrl => self.editor.delete_word_back(),
-            KeyCode::Char(c) if !ctrl => {
+            KeyCode::Char('a') if ctrl => self.editor.home(),
+            KeyCode::Char('e') if ctrl => self.editor.end(),
+            KeyCode::Char('u') if ctrl => return self.scroll_page(-i32::from((self.view_height / 2).max(1))),
+            KeyCode::Char('d') if ctrl => return self.scroll_page(i32::from((self.view_height / 2).max(1))),
+            // Alt+znak (na macOS Option jako Meta) nie wstawia znaku; AltGr tak.
+            KeyCode::Char(c) if altgr || (!ctrl && !alt) => {
                 self.editor.insert(c);
                 self.status.clear();
             }
@@ -164,8 +260,9 @@ impl App {
             KeyCode::Right => self.editor.right(),
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
-            KeyCode::Up if ctrl || self.editor.is_empty() => {
+            KeyCode::Up if ctrl || alt || self.editor.is_empty() => {
                 if let Some(key) = self.message_keys().last().cloned() {
+                    self.ensure_selected_visible(&key);
                     self.mode = Mode::Select { msg_id: key };
                 }
             }
@@ -210,13 +307,16 @@ impl App {
             },
             None => None,
         };
-        match self.channel.compose(&text, reply_id.as_deref(), now) {
-            Some(line) => {
+        match self.channel.compose_ex(&text, reply_id.as_deref(), now) {
+            Some(composed) => {
                 self.editor.take();
                 self.reply_to = None;
                 self.scroll = Scroll::Bottom;
                 self.new_since_scroll = 0;
-                vec![Action::SendLine(line)]
+                if composed.truncated {
+                    self.status = String::from("wiadomość za długa — została obcięta");
+                }
+                composed.lines.into_iter().map(Action::SendLine).collect()
             }
             None => {
                 self.status = String::from("za szybko — poczekaj chwilę");
@@ -227,7 +327,7 @@ impl App {
 
     fn scroll_page(&mut self, delta: i32) -> Vec<Action> {
         let height = self.view_height;
-        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts);
+        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
         let range = visible_range(&self.scroll, rows, height);
         let at_top = range.start == 0 && delta < 0;
         self.scroll = scroll_by(&self.scroll, rows, delta, height);
@@ -243,17 +343,27 @@ impl App {
     fn select_key(&mut self, key: KeyEvent, msg_id: &str) -> Vec<Action> {
         let keys = self.message_keys();
         let pos = keys.iter().position(|k| k == msg_id);
-        match key.code {
+        // Litery i cyfry działają tylko bez Ctrl/Alt (Ctrl+R itp. nie mogą wywołać akcji).
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let code = match key.code {
+            KeyCode::Char(_) if !plain => return Vec::new(),
+            other => other,
+        };
+        match code {
             KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 if let Some(p) = pos.filter(|p| *p > 0) {
-                    self.mode = Mode::Select { msg_id: keys[p - 1].clone() };
+                    let next = keys[p - 1].clone();
+                    self.ensure_selected_visible(&next);
+                    self.mode = Mode::Select { msg_id: next };
                 }
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if let Some(p) = pos {
                     if p + 1 < keys.len() {
-                        self.mode = Mode::Select { msg_id: keys[p + 1].clone() };
+                        let next = keys[p + 1].clone();
+                        self.ensure_selected_visible(&next);
+                        self.mode = Mode::Select { msg_id: next };
                     } else {
                         self.mode = Mode::Normal;
                     }
@@ -262,6 +372,12 @@ impl App {
             KeyCode::Char('r') => {
                 self.reply_to = Some(msg_id.to_string());
                 self.mode = Mode::Normal;
+            }
+            KeyCode::Char('s') => {
+                if let Some(m) = self.find_msg_mut(msg_id) {
+                    m.spoiler_revealed = !m.spoiler_revealed;
+                    m.touch();
+                }
             }
             KeyCode::Enter | KeyCode::Char('v') => {
                 let Some(m) = self.find_msg(msg_id).cloned() else {
@@ -272,7 +388,12 @@ impl App {
                 match image_of(&m) {
                     Some(image_url) => {
                         let open_url = urls.first().cloned();
-                        self.mode = Mode::Preview { key: msg_id.to_string(), image_url: image_url.clone(), open_url };
+                        self.mode = Mode::Preview {
+                            key: msg_id.to_string(),
+                            image_url: image_url.clone(),
+                            open_url,
+                            error: None,
+                        };
                         return vec![Action::FetchFull { key: msg_id.to_string(), url: image_url }];
                     }
                     None => {
@@ -289,6 +410,12 @@ impl App {
                     return vec![Action::OpenUrl(url.clone())];
                 }
             }
+            KeyCode::Char('p') => {
+                self.mode = Mode::Normal;
+                if let Some(m) = self.find_msg(msg_id) && let Some(url) = media_url_of(m) {
+                    return vec![Action::OpenPlayer(url)];
+                }
+            }
             KeyCode::Char(d @ '1'..='9') => {
                 self.mode = Mode::Normal;
                 let index = d as usize - '1' as usize;
@@ -302,7 +429,12 @@ impl App {
     }
 
     fn preview_key(&mut self, key: KeyEvent, msg_key: &str, open_url: Option<String>) -> Vec<Action> {
-        match key.code {
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let code = match key.code {
+            KeyCode::Char(_) if !plain => return Vec::new(),
+            other => other,
+        };
+        match code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.mode = Mode::Select { msg_id: msg_key.to_string() };
                 vec![Action::Redraw]
@@ -311,20 +443,22 @@ impl App {
                 Some(url) => vec![Action::OpenUrl(url)],
                 None => Vec::new(),
             },
+            KeyCode::Char('p') => match open_url {
+                Some(url) => vec![Action::OpenPlayer(url)],
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }
 
-    /// Obsługa zdarzeń z wątków (wejście, sieć, dane) w jednym miejscu dla pętli.
-    pub fn handle_app_event_status(&mut self, ev: &AppEvent) {
-        if let AppEvent::Net(crate::event::NetEvent::Disconnected { reason, retry_in }) = ev {
-            self.connection = format!("rozłączono ({reason}), ponawiam za {}s", retry_in.as_secs());
-        }
-    }
-
-    /// Pasek stanu: kanał, nick, połączenie, nowe wiadomości, status.
+    /// Pasek stanu: kanał (z liczbą osób), nick, połączenie, nowe wiadomości, status.
     pub fn status_line(&self) -> String {
-        let mut parts = vec![self.channel.name.clone()];
+        let chan = if self.channel.users.is_empty() {
+            self.channel.name.clone()
+        } else {
+            format!("{} ({})", self.channel.name, self.channel.users.len())
+        };
+        let mut parts = vec![chan];
         if !self.channel.my_nick.is_empty() {
             parts.push(self.channel.my_nick.clone());
         }
@@ -337,6 +471,21 @@ impl App {
         }
         parts.join(" · ")
     }
+}
+
+/// Obcina tekst do `max` bajtów na granicy grafemu (nigdy w środku znaku ani klastra emoji).
+fn truncate_at_grapheme(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let mut end = 0;
+    for g in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
+        if end + g.len() > max {
+            break;
+        }
+        end += g.len();
+    }
+    (&text[..end], true)
 }
 
 #[cfg(test)]
@@ -482,4 +631,237 @@ mod tests {
         assert_eq!(app.on_key(key(KeyCode::Enter), t0, 20), vec![Action::Quit]);
         let _ = EmoteSet::new();
     }
+
+    #[test]
+    fn select_scrolls_and_toggles_spoiler() {
+        let lines: Vec<String> = (0..10).map(|i| format!("@msgid=m{i} :n!u@h PRIVMSG #pancernik :t{i}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut app = app_with(&refs);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 3);
+        for _ in 0..8 {
+            app.on_key(key(KeyCode::Char('k')), t0, 3);
+        }
+        assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }));
+        app.on_key(key(KeyCode::Char('s')), t0, 3);
+        assert!(app.channel.timeline.get("m1").unwrap().spoiler_revealed);
+    }
+
+    #[test]
+    fn status_line_shows_user_count_in_parens() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        assert!(app.status_line().starts_with("#pancernik · "));
+
+        app.apply(
+            &ServerEvent::Names {
+                channel: "#pancernik".into(),
+                entries: vec![("ala".into(), "@".into()), ("ola".into(), String::new())],
+            },
+            t0,
+        );
+        assert!(app.status_line().starts_with("#pancernik (2) · "));
+
+        app.apply(&ServerEvent::Joined { channel: "#pancernik".into(), nick: "jan".into(), channel_id: None }, t0);
+        assert!(app.status_line().starts_with("#pancernik (3) · "));
+
+        app.apply(&ServerEvent::Parted { channel: "#pancernik".into(), nick: "ola".into() }, t0);
+        app.apply(&ServerEvent::Quit { nick: "jan".into() }, t0);
+        assert!(app.status_line().starts_with("#pancernik (1) · "));
+    }
+    fn key_mod(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new_with_kind_and_state(code, modifiers, KeyEventKind::Press, KeyEventState::NONE)
+    }
+
+    #[test]
+    fn ctrl_c_quits_in_every_mode() {
+        let ctrl_c = key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let t0 = Instant::now();
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :x"]);
+        assert_eq!(app.on_key(ctrl_c, t0, 20), vec![Action::Quit], "Normal");
+        app.mode = Mode::Select { msg_id: "m1".into() };
+        assert_eq!(app.on_key(ctrl_c, t0, 20), vec![Action::Quit], "Select");
+        app.mode = Mode::Preview { key: "m1".into(), image_url: "u".into(), open_url: None, error: None };
+        assert_eq!(app.on_key(ctrl_c, t0, 20), vec![Action::Quit], "Preview");
+    }
+
+    #[test]
+    fn select_letters_ignore_ctrl_and_alt() {
+        let t0 = Instant::now();
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :patrz https://youtu.be/abc"]);
+        app.mode = Mode::Select { msg_id: "m1".into() };
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            for c in ['r', 's', 'o', 'p', 'j', 'k', '1'] {
+                assert!(app.on_key(key_mod(KeyCode::Char(c), m), t0, 20).is_empty(), "{c} {m:?}");
+                assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+            }
+        }
+        assert!(app.reply_to.is_none());
+        assert!(!app.channel.timeline.get("m1").unwrap().spoiler_revealed);
+        // Bez modyfikatora nadal działa.
+        assert_eq!(app.on_key(key(KeyCode::Char('o')), t0, 20).len(), 1);
+    }
+
+    #[test]
+    fn preview_letters_ignore_ctrl_and_alt() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[]);
+        app.mode = Mode::Preview {
+            key: "m1".into(),
+            image_url: "u".into(),
+            open_url: Some("https://x.pl".into()),
+            error: None,
+        };
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            for c in ['q', 'o', 'p'] {
+                assert!(app.on_key(key_mod(KeyCode::Char(c), m), t0, 20).is_empty(), "{c} {m:?}");
+                assert!(matches!(app.mode, Mode::Preview { .. }));
+            }
+        }
+        assert_eq!(app.on_key(key(KeyCode::Char('o')), t0, 20), vec![Action::OpenUrl("https://x.pl".into())]);
+    }
+
+    #[test]
+    fn alt_char_is_not_inserted_but_shortcuts_remain() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[]);
+        app.on_key(key_mod(KeyCode::Char('b'), KeyModifiers::ALT), t0, 20);
+        assert!(app.editor.is_empty(), "Alt+b nie wstawia znaku");
+        typing(&mut app, "abc", t0);
+        app.on_key(key_mod(KeyCode::Char('a'), KeyModifiers::CONTROL), t0, 20);
+        app.on_key(key(KeyCode::Char('x')), t0, 20);
+        assert_eq!(app.editor.text(), "xabc", "Ctrl+A = Home");
+        app.on_key(key_mod(KeyCode::Char('e'), KeyModifiers::CONTROL), t0, 20);
+        app.on_key(key(KeyCode::Char('y')), t0, 20);
+        assert_eq!(app.editor.text(), "xabcy", "Ctrl+E = End");
+    }
+
+    #[test]
+    fn alt_up_still_selects_message() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :x"]);
+        let t0 = Instant::now();
+        typing(&mut app, "tekst", t0);
+        app.on_key(key_mod(KeyCode::Up, KeyModifiers::ALT), t0, 20);
+        assert!(matches!(app.mode, Mode::Select { .. }));
+    }
+
+    #[test]
+    fn altgr_letters_are_inserted() {
+        // Windows zgłasza AltGr jako Ctrl+Alt: litery polskie muszą trafić do pola.
+        let mut app = app_with(&[]);
+        app.on_key(key_mod(KeyCode::Char('ą'), KeyModifiers::CONTROL | KeyModifiers::ALT), Instant::now(), 20);
+        assert_eq!(app.editor.text(), "ą");
+    }
+
+    #[test]
+    fn on_tick_reports_pending_turning_failed() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        typing(&mut app, "hej", t0);
+        app.on_key(key(KeyCode::Enter), t0, 20);
+        assert!(!app.on_tick(t0), "nic się nie zmieniło");
+        assert!(app.on_tick(t0 + std::time::Duration::from_secs(600)), "Pending -> Failed");
+        assert!(!app.on_tick(t0 + std::time::Duration::from_secs(601)), "już nic");
+    }
+
+    #[test]
+    fn paste_flattens_newlines_and_does_not_send() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        typing(&mut app, "a ", t0);
+        app.on_paste("linia1\r\nlinia2\nlinia3\tkoniec\x1b[31m\x07");
+        assert_eq!(app.editor.text(), "a linia1 linia2 linia3 koniec[31m");
+        assert!(app.channel.timeline.is_empty(), "wklejenie nie wysyła");
+        assert_eq!(app.channel.timeline.len(), 0);
+    }
+
+    #[test]
+    fn paste_does_not_trigger_tab_completion_cycle() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        let names = ["Kasia", "Kama"];
+        app.apply(
+            &ServerEvent::Names {
+                channel: "#pancernik".into(),
+                entries: names.iter().map(|n| ((*n).into(), String::new())).collect(),
+            },
+            t0,
+        );
+        typing(&mut app, "ka", t0);
+        app.on_key(key(KeyCode::Tab), t0, 20);
+        let completed = app.editor.text();
+        assert!(completed == "Kasia: " || completed == "Kama: ", "{completed}");
+        // Wklejka na początku linii o tej samej długości co wstawka: kursor trafia dokładnie tam,
+        // gdzie stoi koniec ostatniego dopełnienia, więc bez resetu Tab kontynuowałby stary cykl.
+        // Kursor przesuwamy bezpośrednio w edytorze: klawisz (Home) sam zresetowałby dopełnianie.
+        app.editor.home();
+        let filler = "x".repeat(completed.len());
+        app.on_paste(&filler);
+        let before = app.editor.text();
+        assert_eq!(before, format!("{filler}{completed}"));
+        app.on_key(key(KeyCode::Tab), t0, 20);
+        assert_eq!(app.editor.text(), before, "Tab po wklejce nie może podmienić tekstu starym cyklem");
+    }
+
+    #[test]
+    fn paste_is_truncated_at_grapheme_boundary_to_send_limit() {
+        use crate::model::channel::MAX_SEND_BYTES;
+        let mut app = app_with(&[]);
+        app.on_paste(&"a".repeat(MAX_SEND_BYTES + 500));
+        assert_eq!(app.editor.text().len(), MAX_SEND_BYTES);
+        assert!(app.status.contains("obcięta"), "{}", app.status);
+
+        // Wielobajtowe klastry: 4096 nie dzieli się przez 25 (rodzina emoji), więc cięcie musi cofnąć się do granicy.
+        let mut app = app_with(&[]);
+        let family = "👨\u{200D}👩\u{200D}👧"; // 18 B
+        app.on_paste(&family.repeat(400));
+        let text = app.editor.text();
+        assert!(text.len() <= MAX_SEND_BYTES);
+        assert_eq!(text.len() % family.len(), 0, "nie rozcięto klastra");
+        assert_eq!(text.len(), (MAX_SEND_BYTES / family.len()) * family.len());
+
+        // Wklejka w limicie przechodzi bez zmian i bez ostrzeżenia.
+        let mut app = app_with(&[]);
+        app.on_paste("żółw");
+        assert_eq!(app.editor.text(), "żółw");
+        assert!(app.status.is_empty());
+    }
+
+    #[test]
+    fn paste_ignored_outside_normal_mode() {
+        let mut app = app_with(&[]);
+        app.mode = Mode::Select { msg_id: "m1".into() };
+        app.on_paste("x");
+        assert!(app.editor.is_empty());
+    }
+
+    #[test]
+    fn preview_error_is_stored_for_matching_key_only() {
+        let mut app = app_with(&[]);
+        app.mode = Mode::Preview { key: "m1".into(), image_url: "u".into(), open_url: None, error: None };
+        app.set_preview_error("inny", "x");
+        assert!(matches!(&app.mode, Mode::Preview { error: None, .. }));
+        app.set_preview_error("m1", "HTTP 404\x1b[2J");
+        assert!(matches!(&app.mode, Mode::Preview { error: Some(e), .. } if e == "HTTP 404[2J"));
+        // Po zamknięciu podglądu spóźniony błąd nic nie robi.
+        app.mode = Mode::Normal;
+        app.set_preview_error("m1", "x");
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn reply_bar_has_no_irc_codes() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :\x0304czerwony\x0f tekst"]);
+        app.reply_to = Some("m1".into());
+        assert_eq!(app.reply_bar().as_deref(), Some("↩ nick1: czerwony tekst"));
+    }
+
+    #[test]
+    fn urls_of_matches_displayed_links() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :\x0304https://a.pl/x\x03 i (https://b.pl/y)."]);
+        let m = app.channel.timeline.get_mut("m1").unwrap().clone();
+        assert_eq!(urls_of(&m), vec!["https://a.pl/x".to_string(), "https://b.pl/y".to_string()]);
+    }
+
 }

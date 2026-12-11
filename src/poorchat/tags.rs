@@ -82,6 +82,7 @@ impl ImageRef {
 pub enum AttachmentKind {
     Image,
     Video,
+    Audio,
     File,
 }
 
@@ -104,18 +105,32 @@ pub fn parse_attachments(v: &str) -> Vec<Attachment> {
     }
 }
 
+fn is_audio_name(name: &str) -> bool {
+    let Some(ext) = name.rsplit('.').next() else {
+        return false;
+    };
+    name.contains('.')
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "mid" | "midi" | "mp3" | "ogg" | "opus" | "flac" | "wav" | "m4a" | "aac"
+        )
+}
+
 pub fn parse_attachment_value(v: &Value) -> Option<Attachment> {
     let url = str_field(v, "url")?;
     let id = id_field(v).unwrap_or_default();
+    let name = str_field(v, "name").unwrap_or_default();
     let kind = match str_field(v, "type").as_deref() {
         Some("image") => AttachmentKind::Image,
         Some("video") => AttachmentKind::Video,
+        Some("audio") => AttachmentKind::Audio,
+        _ if is_audio_name(&name) => AttachmentKind::Audio,
         _ => AttachmentKind::File,
     };
     Some(Attachment {
         id,
         kind,
-        name: str_field(v, "name").unwrap_or_default(),
+        name,
         size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
         url,
         image: first_image(v),
@@ -140,6 +155,7 @@ pub struct Embed {
     pub image: Option<ImageRef>,
     pub player_url: Option<String>,
     pub video_url: Option<String>,
+    pub audio_url: Option<String>,
     pub quoted: Option<QuotedMessage>,
 }
 
@@ -164,6 +180,7 @@ pub fn parse_embed_value(v: &Value) -> Option<Embed> {
         image: first_image(v),
         player_url: first_url(v, "player"),
         video_url: first_url(v, "video"),
+        audio_url: first_url(v, "audio"),
         quoted,
     })
 }
@@ -295,14 +312,17 @@ mod tests {
     }
 
     #[test]
-    fn attachment_file_without_image() {
-        let raw = json!([{"id": "m1", "type": "file", "name": "plik.mid", "size": 1234,
-                          "url": "https://cdn.poorchat.net/m.mid"}])
+    fn attachment_audio_and_file_without_image() {
+        let raw = json!([
+            {"id": "m1", "type": "file", "name": "plik.mid", "size": 1234, "url": "https://cdn.poorchat.net/m.mid"},
+            {"id": "f1", "type": "file", "name": "archiwum.zip", "size": 999, "url": "https://cdn.poorchat.net/a.zip"}
+        ])
         .to_string();
         let list = parse_attachments(&raw);
-        assert_eq!(list[0].kind, AttachmentKind::File);
+        assert_eq!(list[0].kind, AttachmentKind::Audio);
         assert!(list[0].image.is_none());
         assert_eq!(list[0].name, "plik.mid");
+        assert_eq!(list[1].kind, AttachmentKind::File);
     }
 
     #[test]
