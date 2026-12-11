@@ -26,6 +26,8 @@ use crate::{
 pub const HOST: &str = "irc.poorchat.net";
 pub const PORT: u16 = 6697;
 const READ_TICK: Duration = Duration::from_millis(100);
+/// Ile maksymalnie trwa handshake TLS (przy czym każdy odczyt gniazda i tak ma limit `READ_TICK`).
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Limit na jeden adres (TCP).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Łączny budżet na DNS i wszystkie próby połączenia.
@@ -232,7 +234,33 @@ fn connect() -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
     let _ = tcp.set_nodelay(true);
     let name = ServerName::try_from(HOST).map_err(|e| e.to_string())?;
     let conn = ClientConnection::new(tls_config()?, name).map_err(|e| format!("TLS: {e}"))?;
-    Ok(StreamOwned::new(conn, tcp))
+    let mut stream = StreamOwned::new(conn, tcp);
+    complete_handshake(&mut stream, Instant::now() + TLS_HANDSHAKE_TIMEOUT)?;
+    Ok(stream)
+}
+
+/// Kończy handshake TLS przed pierwszym zapisem. Gniazdo ma `read_timeout` 100 ms, a rustls zwraca
+/// z `complete_io` błąd `WouldBlock`/`TimedOut`, gdy odpowiedź serwera nie zdąży w tym czasie, więc bez tej
+/// pętli pierwszy `write_line` padał przy RTT > ~100 ms (`zapis: …`) i klient wpadał w pętlę reconnectów.
+/// Częściowo odebrane dane zostają w buforze rustls, więc ponawianie jest bezpieczne.
+fn complete_handshake(
+    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    deadline: Instant,
+) -> Result<(), String> {
+    while stream.conn.is_handshaking() {
+        if Instant::now() >= deadline {
+            return Err(String::from("TLS: przekroczono limit czasu handshake"));
+        }
+        match stream.conn.complete_io(&mut stream.sock) {
+            Ok((0, 0)) if stream.conn.is_handshaking() => {
+                return Err(String::from("TLS: handshake utknął (brak postępu)"));
+            }
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) => return Err(format!("TLS: {e}")),
+        }
+    }
+    Ok(())
 }
 
 /// Plik logu z limitem rozmiaru: po przekroczeniu `limit` stary log trafia do `<plik>.1`.
@@ -509,6 +537,25 @@ fn run_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshake_survives_read_timeouts_until_deadline() {
+        // Serwer, który przyjmuje połączenie i milczy: odczyty gniazda kończą się timeoutem co 50 ms,
+        // a `complete_handshake` ma czekać do `deadline`, a nie wracać z błędem przy pierwszym timeoucie.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tcp = TcpStream::connect(addr).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let name = ServerName::try_from(HOST).unwrap();
+        let conn = ClientConnection::new(tls_config().unwrap(), name).unwrap();
+        let mut stream = StreamOwned::new(conn, tcp);
+        let started = Instant::now();
+        let result = complete_handshake(&mut stream, started + Duration::from_millis(400));
+        let err = result.unwrap_err();
+        assert!(err.contains("limit czasu"), "{err}");
+        assert!(started.elapsed() >= Duration::from_millis(400), "wrócił za wcześnie: {:?}", started.elapsed());
+    }
 
     #[test]
     fn connection_panic_becomes_lost_with_safe_message() {
