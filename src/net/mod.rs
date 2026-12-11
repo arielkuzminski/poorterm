@@ -140,10 +140,26 @@ pub fn host_allowed(url: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
+    // Obrona w głąb: bez userinfo, średników, backslashy, procentów, białych znaków i znaków sterujących.
+    if authority.contains(['@', ';', '\\', '%']) || authority.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if let Some(port) = port
+        && !(!port.is_empty()
+            && port.len() <= 5
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p)))
+    {
+        return false;
+    }
+    let host = host.to_lowercase();
+    if !host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-') {
+        return false;
+    }
     host == "poorchat.net" || host.ends_with(".poorchat.net")
 }
 
@@ -299,6 +315,29 @@ mod tests {
         assert!(!host_allowed("https://poorchat.net.evil.com/x"));
         assert!(!host_allowed("https://i.ytimg.com"));
         assert!(!host_allowed("https://user@poorchat.net/x"));
+    }
+
+    #[test]
+    fn host_allowed_rejects_malformed_authority() {
+        for url in [
+            "https://evil.com\\.poorchat.net/x",
+            "https://a.poorchat.net:99999/x",
+            "https://a.poorchat.net:0/x",
+            "https://a.poorchat.net:/x",
+            "https://a.poorchat.net:44a/x",
+            "https://a.poorchat.net:-1/x",
+            "https://x;.poorchat.net/x",
+            "https://x%2e.poorchat.net/x",
+            "https://x y.poorchat.net/x",
+            "https://x\t.poorchat.net/x",
+            "https://ż.poorchat.net/x",
+            "https://[::1]:443/x",
+            "https://a_b.poorchat.net/x",
+        ] {
+            assert!(!host_allowed(url), "{url:?}");
+        }
+        assert!(host_allowed("https://CDN.PoorChat.NET:65535/x"));
+        assert!(host_allowed("https://a.poorchat.net:1/x"));
     }
 
     #[test]
