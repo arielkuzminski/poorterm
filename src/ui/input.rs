@@ -1,11 +1,20 @@
-//! Edytor jednej linii (znaki, nie bajty) i dopełnianie Tab nicków i emotek.
+//! Edytor jednej linii (grafemy, nie bajty ani znaki) i dopełnianie Tab nicków i emotek.
 
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// Szerokość jednego grafemu w komórkach terminala: 0–2 (klaster emoji nie jest szerszy niż 2).
+fn grapheme_width(g: &str) -> usize {
+    UnicodeWidthStr::width(g).min(2)
+}
 
 #[derive(Default, Debug)]
 pub struct LineEditor {
-    chars: Vec<char>,
+    text: String,
+    /// Pozycja kursora w bajtach; zawsze na granicy grafemu.
     cursor: usize,
+    /// Pierwszy widoczny grafem (przewijanie poziome jest stanowe, przesuwa się tylko gdy trzeba).
+    scroll_offset: usize,
 }
 
 impl LineEditor {
@@ -13,30 +22,70 @@ impl LineEditor {
         Self::default()
     }
 
+    /// Wstawia znak w miejscu kursora. Znak dołączający (ZWJ, wariant emoji, modyfikator skóry)
+    /// scala się z poprzednim grafemem; kursor ląduje za całym grafemem.
     pub fn insert(&mut self, c: char) {
-        self.chars.insert(self.cursor, c);
-        self.cursor += 1;
+        let mut buf = [0u8; 4];
+        self.insert_str(c.encode_utf8(&mut buf));
     }
 
+    /// Wstawia tekst w miejscu kursora (wklejanie); nie interpretuje znaków sterujących.
+    pub fn insert_str(&mut self, s: &str) {
+        self.text.insert_str(self.cursor, s);
+        self.cursor += s.len();
+        self.snap_cursor_forward();
+    }
+
+    /// Po wstawce kursor może wypaść w środku klastra (np. ZWJ przed następnym emoji): przesuwamy
+    /// go na koniec tego klastra.
+    fn snap_cursor_forward(&mut self) {
+        let mut pos = 0;
+        for g in self.text.graphemes(true) {
+            let end = pos + g.len();
+            if self.cursor <= pos {
+                break;
+            }
+            if self.cursor < end {
+                self.cursor = end;
+                break;
+            }
+            pos = end;
+        }
+    }
+
+    fn prev_boundary(&self) -> usize {
+        self.text[..self.cursor]
+            .graphemes(true)
+            .next_back()
+            .map_or(0, |g| self.cursor - g.len())
+    }
+
+    fn next_boundary(&self) -> usize {
+        self.text[self.cursor..]
+            .graphemes(true)
+            .next()
+            .map_or(self.cursor, |g| self.cursor + g.len())
+    }
+
+    /// Backspace usuwa cały grafem przed kursorem.
     pub fn backspace(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            self.chars.remove(self.cursor);
-        }
+        let start = self.prev_boundary();
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
     }
 
+    /// Delete usuwa cały grafem za kursorem.
     pub fn delete(&mut self) {
-        if self.cursor < self.chars.len() {
-            self.chars.remove(self.cursor);
-        }
+        let end = self.next_boundary();
+        self.text.replace_range(self.cursor..end, "");
     }
 
     pub fn left(&mut self) {
-        self.cursor = self.cursor.saturating_sub(1);
+        self.cursor = self.prev_boundary();
     }
 
     pub fn right(&mut self) {
-        self.cursor = (self.cursor + 1).min(self.chars.len());
+        self.cursor = self.next_boundary();
     }
 
     pub fn home(&mut self) {
@@ -44,15 +93,15 @@ impl LineEditor {
     }
 
     pub fn end(&mut self) {
-        self.cursor = self.chars.len();
+        self.cursor = self.text.len();
     }
 
     /// Ctrl+W: usuwa słowo przed kursorem.
     pub fn delete_word_back(&mut self) {
-        while self.cursor > 0 && self.chars[self.cursor - 1].is_whitespace() {
+        while self.text[..self.cursor].chars().next_back().is_some_and(char::is_whitespace) {
             self.backspace();
         }
-        while self.cursor > 0 && !self.chars[self.cursor - 1].is_whitespace() {
+        while self.text[..self.cursor].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
             self.backspace();
         }
     }
@@ -60,53 +109,61 @@ impl LineEditor {
     /// Zwraca tekst i czyści pole.
     pub fn take(&mut self) -> String {
         self.cursor = 0;
-        std::mem::take(&mut self.chars).into_iter().collect()
+        self.scroll_offset = 0;
+        std::mem::take(&mut self.text)
     }
 
     pub fn text(&self) -> String {
-        self.chars.iter().collect()
+        self.text.clone()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.chars.is_empty()
+        self.text.is_empty()
     }
 
-    /// Kolumna kursora liczona szerokością znaków (np. emoji 2, polskie litery 1).
+    /// Kolumna kursora liczona szerokością grafemów (np. emoji 2, polskie litery 1).
     pub fn cursor_col(&self) -> u16 {
-        self.chars[..self.cursor]
-            .iter()
-            .map(|c| UnicodeWidthChar::width(*c).unwrap_or(0) as u16)
-            .sum()
+        self.text[..self.cursor].graphemes(true).map(grapheme_width).sum::<usize>() as u16
     }
 
-    /// Zwraca fragment tekstu mieszczący się w `max_cols` z przewijaniem poziomym wokół kursora
-    /// oraz pozycję kolumny kursora względem początku tego wycinka.
-    pub fn visible_slice(&self, max_cols: u16) -> (String, u16) {
+    /// Zwraca fragment tekstu mieszczący się w `max_cols` oraz pozycję kolumny kursora względem
+    /// początku tego wycinka. Okno przesuwa się tylko wtedy, gdy kursor z niego wychodzi
+    /// (albo gdy po skróceniu tekstu zostaje puste miejsce z lewej).
+    pub fn visible_slice(&mut self, max_cols: u16) -> (String, u16) {
         let max_cols = usize::from(max_cols.max(1));
-        let widths: Vec<usize> = self
-            .chars
-            .iter()
-            .map(|c| UnicodeWidthChar::width(*c).unwrap_or(0))
-            .collect();
-        let cursor_w: usize = widths[..self.cursor].iter().sum();
-        // Zostawiamy co najmniej 1 kolumnę na kursor za ostatnim znakiem.
-        let mut start = 0;
-        let mut skipped_w = 0;
-        let limit = max_cols.saturating_sub(1);
-        while start < self.cursor && cursor_w - skipped_w > limit {
-            skipped_w += widths[start];
-            start += 1;
+        let graphemes: Vec<&str> = self.text.graphemes(true).collect();
+        let widths: Vec<usize> = graphemes.iter().map(|g| grapheme_width(g)).collect();
+        let mut cursor_idx = 0;
+        let mut bytes = 0;
+        while cursor_idx < graphemes.len() && bytes < self.cursor {
+            bytes += graphemes[cursor_idx].len();
+            cursor_idx += 1;
         }
+        // Zostawiamy co najmniej 1 kolumnę na kursor za ostatnim znakiem.
+        let limit = max_cols.saturating_sub(1);
+        let mut offset = self.scroll_offset.min(graphemes.len());
+        if cursor_idx < offset {
+            offset = cursor_idx;
+        }
+        while offset < cursor_idx && widths[offset..cursor_idx].iter().sum::<usize>() > limit {
+            offset += 1;
+        }
+        // Po skróceniu tekstu nie zostawiamy pustego miejsca z lewej, jeśli reszta się mieści.
+        while offset > 0 && widths[offset - 1..].iter().sum::<usize>() <= limit {
+            offset -= 1;
+        }
+        self.scroll_offset = offset;
+
         let mut out = String::new();
         let mut used = 0;
-        for (&ch, &w) in self.chars[start..].iter().zip(&widths[start..]) {
+        for (g, w) in graphemes[offset..].iter().zip(&widths[offset..]) {
             if used + w > max_cols {
                 break;
             }
-            out.push(ch);
+            out.push_str(g);
             used += w;
         }
-        let rel_cursor = (cursor_w - skipped_w).min(limit) as u16;
+        let rel_cursor = widths[offset..cursor_idx].iter().sum::<usize>().min(limit) as u16;
         (out, rel_cursor)
     }
 
@@ -114,19 +171,22 @@ impl LineEditor {
         self.cursor
     }
 
-    /// Początek słowa przed kursorem.
+    /// Początek słowa przed kursorem (indeks bajtu).
     fn word_start(&self) -> usize {
         let mut i = self.cursor;
-        while i > 0 && !self.chars[i - 1].is_whitespace() {
-            i -= 1;
+        while let Some(c) = self.text[..i].chars().next_back() {
+            if c.is_whitespace() {
+                break;
+            }
+            i -= c.len_utf8();
         }
         i
     }
 
-    /// Zastępuje znaki z zakresu `start..end` tekstem; kursor ląduje za wstawką.
+    /// Zastępuje bajty z zakresu `start..end` tekstem; kursor ląduje za wstawką.
     fn replace(&mut self, start: usize, end: usize, with: &str) {
-        self.chars.splice(start..end, with.chars());
-        self.cursor = start + with.chars().count();
+        self.text.replace_range(start..end, with);
+        self.cursor = start + with.len();
     }
 }
 
@@ -149,7 +209,7 @@ impl Completer {
     }
 
     /// Tab (`forward`) / Shift+Tab. Kolejne naciśnięcia krążą po dopasowaniach.
-    /// Nick na początku linii dostaje `: `, w środku — spację.
+    /// Nick na początku linii dostaje `: `, w środku — spację. Prefiks bez rozróżniania wielkości liter.
     pub fn complete(&mut self, ed: &mut LineEditor, candidates: &[&str], forward: bool) {
         // Kontynuacja cyklu: kursor wciąż stoi za ostatnią wstawką.
         if let Some(act) = self.active.as_mut()
@@ -162,20 +222,21 @@ impl Completer {
             let with = format!("{}{suffix}", act.matches[act.idx]);
             let start = act.start;
             let end = start + act.inserted_len;
-            act.inserted_len = with.chars().count();
+            act.inserted_len = with.len();
             ed.replace(start, end, &with);
             return;
         }
         self.active = None;
 
         let start = ed.word_start();
-        let prefix: String = ed.chars[start..ed.cursor()].iter().collect();
+        let prefix = ed.text[start..ed.cursor()].to_string();
         if prefix.is_empty() {
             return;
         }
+        let lower_prefix = prefix.to_lowercase();
         let matches: Vec<String> = candidates
             .iter()
-            .filter(|c| c.starts_with(&prefix) && c.len() > prefix.len())
+            .filter(|c| **c != prefix && c.to_lowercase().starts_with(&lower_prefix))
             .map(|c| (*c).to_string())
             .collect();
         if matches.is_empty() {
@@ -185,7 +246,7 @@ impl Completer {
         let suffix = if start == 0 { ": " } else { " " };
         let with = format!("{}{suffix}", matches[idx]);
         let end = ed.cursor();
-        let inserted_len = with.chars().count();
+        let inserted_len = with.len();
         ed.replace(start, end, &with);
         self.active = Some(Active { start, matches, idx, inserted_len });
     }
@@ -277,4 +338,100 @@ mod tests {
         assert_eq!(vis, "abcde");
         assert_eq!(col, 0);
     }
+    const FAMILY: &str = "👨‍👩‍👧";
+    const THUMB_TONE: &str = "👍🏽";
+    const HEART: &str = "❤️";
+
+    #[test]
+    fn grapheme_width_and_cursor_step() {
+        for g in [FAMILY, THUMB_TONE, HEART] {
+            let mut ed = typed(&format!("a{g}b"));
+            assert_eq!(ed.cursor_col(), 4, "{g}: a + emoji(2) + b");
+            ed.left();
+            assert_eq!(ed.cursor_col(), 3);
+            ed.left();
+            // Jeden krok w lewo przeskakuje cały grafem, nie pojedynczy punkt kodowy.
+            assert_eq!(ed.cursor_col(), 1, "{g}");
+            ed.right();
+            assert_eq!(ed.cursor_col(), 3);
+        }
+    }
+
+    #[test]
+    fn backspace_and_delete_remove_whole_grapheme() {
+        for g in [FAMILY, THUMB_TONE, HEART] {
+            let mut ed = typed(&format!("a{g}b"));
+            ed.left();
+            ed.backspace();
+            assert_eq!(ed.text(), "ab", "backspace {g}");
+            let mut ed = typed(&format!("a{g}b"));
+            ed.home();
+            ed.right();
+            ed.delete();
+            assert_eq!(ed.text(), "ab", "delete {g}");
+        }
+    }
+
+    #[test]
+    fn home_end_and_middle_insert() {
+        let mut ed = typed("ab");
+        ed.home();
+        assert_eq!(ed.cursor_col(), 0);
+        ed.insert('x');
+        assert_eq!(ed.text(), "xab");
+        ed.end();
+        assert_eq!(ed.cursor_col(), 3);
+        ed.left();
+        ed.insert('y');
+        assert_eq!(ed.text(), "xayb");
+        ed.delete();
+        assert_eq!(ed.text(), "xay");
+    }
+
+    #[test]
+    fn insert_str_pastes_at_cursor() {
+        let mut ed = typed("ac");
+        ed.left();
+        ed.insert_str("b ą");
+        assert_eq!(ed.text(), "ab ąc");
+        assert_eq!(ed.cursor_col(), 4);
+    }
+
+    #[test]
+    fn scroll_offset_is_stateful() {
+        let mut ed = typed("abcdefghij");
+        // Kursor na końcu: okno 5 kolumn pokazuje końcówkę.
+        assert_eq!(ed.visible_slice(5), ("ghij".to_string(), 4));
+        // Ruch w lewo w obrębie okna nie przesuwa okna (kursor nie jest już przyklejony do prawej).
+        ed.left();
+        assert_eq!(ed.visible_slice(5), ("ghij".to_string(), 3));
+        ed.left();
+        ed.left();
+        ed.left();
+        assert_eq!(ed.visible_slice(5), ("ghij".to_string(), 0));
+        // Wyjście poza lewą krawędź przesuwa okno dokładnie o jeden grafem.
+        ed.left();
+        assert_eq!(ed.visible_slice(5), ("fghij".to_string(), 0));
+    }
+
+    #[test]
+    fn visible_slice_keeps_wide_graphemes_whole() {
+        let mut ed = typed(&format!("{FAMILY}{FAMILY}{FAMILY}"));
+        let (vis, col) = ed.visible_slice(5);
+        assert_eq!(vis, format!("{FAMILY}{FAMILY}"));
+        assert_eq!(col, 4);
+    }
+
+    #[test]
+    fn completer_is_case_insensitive() {
+        let mut ed = typed("ka");
+        let mut c = Completer::default();
+        c.complete(&mut ed, &["Kasia", "Piotr"], true);
+        assert_eq!(ed.text(), "Kasia: ");
+        let mut ed = typed("żó");
+        c.reset();
+        c.complete(&mut ed, &["Żółw"], true);
+        assert_eq!(ed.text(), "Żółw: ");
+    }
+
 }
