@@ -383,9 +383,11 @@ impl Session {
     }
 }
 
-/// `NOTICE <nick> LOGIN :…` — odpowiedź serwera na `LOGIN` (sukces albo odmowa).
+/// `NOTICE <nick> LOGIN :…` od `Poorchat` — odpowiedź serwera na `LOGIN` (sukces albo odmowa).
+/// NOTICE od kogokolwiek innego (np. użytkownika z `LOGIN` w treści) jest ignorowany, bo
+/// jego odrzucenie kasowałoby token.
 fn is_login_notice(msg: &RawMessage) -> bool {
-    msg.params.iter().any(|p| p == "LOGIN")
+    msg.nick().is_some_and(|n| n.eq_ignore_ascii_case("Poorchat")) && msg.params.iter().any(|p| p == "LOGIN")
 }
 
 /// `NOTICE <nick> LOGIN :…correctly…` (research 09).
@@ -629,6 +631,25 @@ mod tests {
         assert_eq!(out, vec![SessionOut::AuthRejected]);
         assert_eq!(s.state(), SessionState::Failed);
         assert!(s.on_tick(now + Duration::from_secs(10)).is_empty());
+    }
+
+    #[test]
+    fn login_notice_from_other_nick_is_ignored() {
+        let now = Instant::now();
+        let mut s = password_session();
+        negotiate_caps(&mut s, now);
+        s.on_message(&msg(":srv 001 Guest :welcome"), now);
+        for line in [
+            ":Oszust!u@h NOTICE Guest LOGIN :Invalid username or password",
+            ":Oszust!u@h NOTICE Guest LOGIN :You have been correctly logged in",
+            "NOTICE Guest LOGIN :Invalid username or password",
+        ] {
+            assert!(s.on_message(&msg(line), now).is_empty(), "{line}");
+            assert_eq!(s.state(), SessionState::Authenticating, "{line}");
+        }
+        // Prawdziwy Poorchat (wielkość liter bez znaczenia) nadal działa.
+        let out = s.on_message(&msg(":poorchat!s@h NOTICE Guest LOGIN :Invalid username or password"), now);
+        assert_eq!(out, vec![SessionOut::AuthRejected]);
     }
 
     #[test]
