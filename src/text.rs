@@ -17,18 +17,65 @@ pub struct TextStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inline {
     Text { text: String, style: TextStyle },
-    Emote { name: String, file: String },
+    Emote { name: String, file: String, style: TextStyle },
     Url { url: String, style: TextStyle },
 }
 
 /// Kolor IRC `14,14` oznacza spoiler (tekst ukryty kolorem tła).
 const SPOILER_COLOR: u8 = 14;
 
-/// Usuwa znaki sterujące (w tym ESC/BEL/C1) z metadanych wyświetlanych w terminalu.
+/// Znaki sterujące kierunkiem tekstu (bidi) i separatory linii/akapitu: mogą zmienić
+/// kolejność wyświetlania albo złamać układ, więc nie trafiają na ekran.
+fn is_bidi_or_separator(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Usuwa znaki sterujące (w tym ESC/BEL/C1 i bidi) z metadanych wyświetlanych w terminalu.
 pub fn strip_controls(s: &str) -> String {
     s.chars()
         .map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c })
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_or_separator(*c))
+        .collect()
+}
+
+/// Tekst bez kodów formatowania IRC i znaków sterujących, w jednej linii (do paska odpowiedzi,
+/// cytatów). Kody kolorów nie zostawiają cyfr.
+pub fn plain_text(s: &str) -> String {
+    let joined: String = parse_irc_formatting(s).into_iter().map(|(t, _)| t).collect();
+    strip_controls(&joined)
+}
+
+/// Porównanie nicków bez rozróżniania wielkości liter (Unicode), używane wszędzie jednakowo.
+pub fn nick_eq(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
+/// Końcowe znaki interpunkcji nie należą do adresu: `.` `,` `;` `:` `!` `?` oraz `)` bez
+/// pasującego `(` w środku adresu.
+pub fn trim_url_end(url: &str) -> &str {
+    let mut end = url.len();
+    while let Some(c) = url[..end].chars().next_back() {
+        let strip = match c {
+            '.' | ',' | ';' | '!' | '?' => true,
+            ')' => url[..end].matches(')').count() > url[..end].matches('(').count(),
+            _ => false,
+        };
+        if !strip {
+            break;
+        }
+        end -= c.len_utf8();
+    }
+    &url[..end]
+}
+
+/// Adresy z tekstu wiadomości w kolejności wyświetlania, tak jak je widzi `tokenize`.
+pub fn urls_in_text(s: &str) -> Vec<String> {
+    tokenize(s, &EmoteSet::new())
+        .into_iter()
+        .filter_map(|t| match t {
+            Inline::Url { url, .. } => Some(url),
+            _ => None,
+        })
         .collect()
 }
 
@@ -75,7 +122,7 @@ pub fn parse_irc_formatting(s: &str) -> Vec<(String, TextStyle)> {
             }
             '\n' => buf.push('\n'),
             '\t' => buf.push(' '),
-            other if other.is_control() => {}
+            other if other.is_control() || is_bidi_or_separator(other) => {}
             other => buf.push(other),
         }
     }
@@ -106,15 +153,17 @@ fn is_word_char(c: char) -> bool {
 /// wielkość liter ma znaczenie, emotka musi być otoczona znakami niebędącymi literą/cyfrą.
 pub fn tokenize(s: &str, emotes: &EmoteSet) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
+    // Stan przechodzi przez granice segmentów formatowania: `a\x02Kappa` to wciąż jedno słowo.
+    let mut in_code = false;
+    let mut carry: Option<char> = None;
 
     for (segment, style) in parse_irc_formatting(s) {
         let mut plain = String::new();
-        let mut in_code = false;
         let mut i = 0;
         let bytes = segment.as_str();
         while i < bytes.len() {
             let rest = &bytes[i..];
-            let prev = bytes[..i].chars().next_back();
+            let prev = bytes[..i].chars().next_back().or(carry);
             let at_word_start = prev.is_none_or(|p| !is_word_char(p));
             let ch = rest.chars().next().unwrap_or('\0');
 
@@ -125,11 +174,15 @@ pub fn tokenize(s: &str, emotes: &EmoteSet) -> Vec<Inline> {
                 continue;
             }
             if !in_code && at_word_start && (rest.starts_with("http://") || rest.starts_with("https://")) {
-                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                flush_text(&mut plain, style, &mut out);
-                out.push(Inline::Url { url: rest[..end].to_string(), style });
-                i += end;
-                continue;
+                let raw_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                let url = trim_url_end(&rest[..raw_end]);
+                // Sam schemat (po przycięciu) nie jest adresem.
+                if url.len() > "https://".len() || (url.len() > "http://".len() && url.starts_with("http://")) {
+                    flush_text(&mut plain, style, &mut out);
+                    out.push(Inline::Url { url: url.to_string(), style });
+                    i += url.len();
+                    continue;
+                }
             }
             if !in_code && at_word_start {
                 let hit = emotes.candidates_for(ch).iter().find(|name| {
@@ -139,7 +192,7 @@ pub fn tokenize(s: &str, emotes: &EmoteSet) -> Vec<Inline> {
                 if let Some(name) = hit {
                     let file = emotes.lookup(name).map(|e| e.file.clone()).unwrap_or_default();
                     flush_text(&mut plain, style, &mut out);
-                    out.push(Inline::Emote { name: name.clone(), file });
+                    out.push(Inline::Emote { name: name.clone(), file, style });
                     i += name.len();
                     continue;
                 }
@@ -148,6 +201,7 @@ pub fn tokenize(s: &str, emotes: &EmoteSet) -> Vec<Inline> {
             i += ch.len_utf8();
         }
         flush_text(&mut plain, style, &mut out);
+        carry = segment.chars().next_back().or(carry);
     }
     out
 }
@@ -267,4 +321,61 @@ mod tests {
         let set = set_with(&["", "Kappa"]);
         assert_eq!(emote_names(&tokenize("Kappa", &set)), vec!["Kappa"]);
     }
+    #[test]
+    fn strips_bidi_and_line_separators() {
+        assert_eq!(strip_controls("a\u{202E}b\u{2066}c\u{2069}d\u{2028}e\u{2029}f"), "abcdef");
+        let parts = parse_irc_formatting("x\u{202D}y\u{2067}z");
+        assert_eq!(parts[0].0, "xyz");
+    }
+
+    #[test]
+    fn plain_text_drops_color_codes() {
+        assert_eq!(plain_text("\x0304czerwony\x0f i \x02tłusty\x02\nlinia"), "czerwony i tłusty\nlinia".replace('\n', " "));
+    }
+
+    #[test]
+    fn nick_eq_is_unicode_case_insensitive() {
+        assert!(nick_eq("Żółw", "żółw"));
+        assert!(nick_eq("Wotan91", "wotan91"));
+        assert!(!nick_eq("Wotan91", "Wotan92"));
+    }
+
+    #[test]
+    fn emote_not_recognised_across_format_segments() {
+        let set = set_with(&["Kappa"]);
+        assert!(emote_names(&tokenize("a\x02Kappa", &set)).is_empty());
+        assert_eq!(emote_names(&tokenize("a \x02Kappa", &set)), vec!["Kappa"]);
+        assert_eq!(emote_names(&tokenize("\x02Kappa", &set)), vec!["Kappa"]);
+    }
+
+    #[test]
+    fn url_excludes_trailing_punctuation() {
+        let set = set_with(&[]);
+        for (text, url) in [
+            ("(patrz https://x.pl/a)", "https://x.pl/a"),
+            ("https://x.pl/a.", "https://x.pl/a"),
+            ("https://x.pl/a, dalej", "https://x.pl/a"),
+            ("https://x.pl/a?!", "https://x.pl/a"),
+            ("https://x.pl/a;", "https://x.pl/a"),
+            ("https://pl.wikipedia.org/wiki/Foo_(bar)", "https://pl.wikipedia.org/wiki/Foo_(bar)"),
+        ] {
+            let urls: Vec<String> = tokenize(text, &set)
+                .into_iter()
+                .filter_map(|t| if let Inline::Url { url, .. } = t { Some(url) } else { None })
+                .collect();
+            assert_eq!(urls, vec![url.to_string()], "{text}");
+        }
+        // Interpunkcja zostaje jako zwykły tekst po adresie.
+        let tokens = tokenize("https://x.pl/a)", &set);
+        assert!(matches!(&tokens[1], Inline::Text { text, .. } if text == ")"));
+    }
+
+    #[test]
+    fn urls_in_text_matches_display_and_ignores_color_codes() {
+        assert_eq!(
+            urls_in_text("\x0304https://a.pl/x\x03 oraz (https://b.pl/y). `https://c.pl`"),
+            vec!["https://a.pl/x".to_string(), "https://b.pl/y".to_string()]
+        );
+    }
+
 }

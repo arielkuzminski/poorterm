@@ -20,13 +20,26 @@ pub enum Scroll {
     Anchored { msg_id: String, row_offset: u16 },
 }
 
+/// Klucz kotwicy wiersza: `msg_id`, a bez niego (wiersze budowane ręcznie) klucz z indeksu wiadomości.
+/// `layout_message` zawsze nadaje `msg_id`, więc w praktyce to ścieżka zapasowa, nigdy `""`.
+fn anchor_of(row: &VisualRow) -> String {
+    row.msg_id.clone().unwrap_or_else(|| format!("{}#{}", super::layout::SYNTHETIC_KEY_PREFIX, row.msg_index))
+}
+
+fn row_has_key(row: &VisualRow, key: &str) -> bool {
+    match &row.msg_id {
+        Some(id) => id == key,
+        None => anchor_of(row) == key,
+    }
+}
+
 /// Zakres widocznych wierszy.
 pub fn visible_range(scroll: &Scroll, rows: &[VisualRow], height: u16) -> Range<usize> {
     let h = usize::from(height);
     let max_top = rows.len().saturating_sub(h);
     let top = match scroll {
         Scroll::Bottom => max_top,
-        Scroll::Anchored { msg_id, row_offset } => match rows.iter().position(|r| r.msg_id.as_deref() == Some(msg_id)) {
+        Scroll::Anchored { msg_id, row_offset } => match rows.iter().position(|r| row_has_key(r, msg_id)) {
             Some(first) => (first + usize::from(*row_offset)).min(max_top),
             None => max_top,
         },
@@ -45,19 +58,19 @@ pub fn scroll_by(scroll: &Scroll, rows: &[VisualRow], delta: i32, height: u16) -
     let row = &rows[target];
     let first = rows.iter().position(|r| r.msg_index == row.msg_index).unwrap_or(target);
     Scroll::Anchored {
-        msg_id: row.msg_id.clone().unwrap_or_default(),
+        msg_id: anchor_of(row),
         row_offset: (target - first) as u16,
     }
 }
 
 /// Przesuwa widok tak, aby wiersze wybranej wiadomości `msg_id` mieściły się na ekranie.
 pub fn scroll_to_msg(scroll: &Scroll, rows: &[VisualRow], msg_id: &str, height: u16) -> Scroll {
-    let Some(first) = rows.iter().position(|r| r.msg_id.as_deref() == Some(msg_id)) else {
+    let Some(first) = rows.iter().position(|r| row_has_key(r, msg_id)) else {
         return scroll.clone();
     };
     let last = rows
         .iter()
-        .rposition(|r| r.msg_id.as_deref() == Some(msg_id))
+        .rposition(|r| row_has_key(r, msg_id))
         .unwrap_or(first);
     let range = visible_range(scroll, rows, height);
     let h = usize::from(height.max(1));
@@ -76,7 +89,7 @@ pub fn scroll_to_msg(scroll: &Scroll, rows: &[VisualRow], msg_id: &str, height: 
     let row = &rows[target_top];
     let row_first = rows.iter().position(|r| r.msg_index == row.msg_index).unwrap_or(target_top);
     Scroll::Anchored {
-        msg_id: row.msg_id.clone().unwrap_or_default(),
+        msg_id: anchor_of(row),
         row_offset: (target_top - row_first) as u16,
     }
 }
@@ -163,6 +176,11 @@ const MIN_WIDTH: u16 = 20;
 const MIN_HEIGHT: u16 = 5;
 /// Delikatne tło dla wiadomości skierowanych do aktualnego użytkownika (wzmianka lub odpowiedź).
 pub const MENTION_BG: Color = Color::Rgb(46, 40, 26);
+/// Tło zaznaczonej wiadomości: ciemny granat, odróżnia się od szarego tekstu (`DarkGray`, `Gray`).
+pub const SELECTED_BG: Color = Color::Rgb(55, 60, 75);
+/// Jawny jasny kolor tekstu bez własnego koloru na wierszach z tłem (wzmianka, zaznaczenie),
+/// żeby treść była czytelna także w terminalu o jasnym motywie (domyślny fg byłby ciemny).
+pub const ROW_FG: Color = Color::Rgb(225, 225, 225);
 
 impl ChatView<'_> {
     pub fn render(mut self, area: Rect, buf: &mut Buffer) {
@@ -183,7 +201,7 @@ impl ChatView<'_> {
             let row = &rows[idx];
             let selected = self.selected.is_some() && row.msg_id.as_deref() == self.selected;
             let row_bg = if selected {
-                Some(Color::DarkGray)
+                Some(SELECTED_BG)
             } else if row.highlighted {
                 Some(MENTION_BG)
             } else {
@@ -211,8 +229,18 @@ impl ChatView<'_> {
         buf: &mut Buffer,
     ) {
         let bg = |s: Style| match row_bg {
-            Some(color) if selected || s.bg.is_none() => s.bg(color),
-            _ => s,
+            Some(color) => {
+                let ours = selected || s.bg.is_none();
+                let mut s = if ours { s.bg(color) } else { s };
+                // DarkGray zlewa się z tłem zaznaczenia; brak koloru = jasny, nie domyślny.
+                match s.fg {
+                    None if ours => s.fg = Some(ROW_FG),
+                    Some(Color::DarkGray) if selected => s.fg = Some(Color::Gray),
+                    _ => {}
+                }
+                s
+            }
+            None => s,
         };
         match span {
             RowSpan::Text { x, text, style } => {
@@ -386,7 +414,7 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         // Wiersz "m1" to drugi wiersz widoku (y = 1, bo widok przewija się do dołu, a obszar ma 6 wierszy).
-        let highlighted = (0..30).any(|x| buf[(x, 1)].bg == Color::DarkGray);
+        let highlighted = (0..30).any(|x| buf[(x, 1)].bg == SELECTED_BG);
         assert!(highlighted);
     }
 
@@ -413,4 +441,64 @@ mod tests {
         assert_eq!(buf[(0, 1)].bg, MENTION_BG);
         assert_ne!(buf[(0, 0)].bg, MENTION_BG);
     }
+    fn render_rows(r: &[VisualRow], selected: Option<&str>) -> Buffer {
+        let mut store = ImageStore::new(1024);
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        terminal
+            .draw(|f| {
+                let scroll = Scroll::Bottom;
+                ChatView { rows: r, scroll: &scroll, images: &mut store, selected, anim_elapsed: Duration::ZERO }
+                    .render(f.area(), f.buffer_mut());
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn selected_row_keeps_grey_text_readable() {
+        let mut r = rows(3);
+        // Typowe szare elementy: godzina, karty, pending (DarkGray) i tekst bez koloru.
+        r[1].spans = vec![
+            RowSpan::Text { x: 0, text: "12:00".into(), style: Style::default().fg(Color::DarkGray) },
+            RowSpan::Text { x: 6, text: "pending".into(), style: Style::default().fg(Color::DarkGray) },
+            RowSpan::Text { x: 14, text: "zwykly".into(), style: Style::default() },
+        ];
+        let buf = render_rows(&r, Some("m1"));
+        for x in 0..20 {
+            let cell = &buf[(x, 1)];
+            if cell.symbol().trim().is_empty() {
+                continue;
+            }
+            assert_eq!(cell.bg, SELECTED_BG, "x={x}");
+            assert_ne!(cell.fg, cell.bg, "x={x}");
+            assert_ne!(cell.fg, Color::DarkGray, "x={x}: DarkGray na zaznaczeniu");
+            assert_ne!(cell.fg, Color::Reset, "x={x}: jawny fg też na jasnym motywie");
+        }
+    }
+
+    #[test]
+    fn mentioned_row_sets_explicit_light_foreground() {
+        let mut r = rows(3);
+        r[1].highlighted = true;
+        let buf = render_rows(&r, None);
+        assert_eq!(buf[(0, 1)].bg, MENTION_BG);
+        assert_eq!(buf[(0, 1)].fg, ROW_FG);
+        assert_ne!(buf[(0, 0)].fg, ROW_FG, "inne wiersze bez zmian");
+    }
+
+    #[test]
+    fn keyless_rows_anchor_without_jumping_to_bottom() {
+        let mut r = rows(50);
+        for row in &mut r {
+            row.msg_id = None;
+        }
+        let s = scroll_by(&Scroll::Bottom, &r, -15, 10);
+        let Scroll::Anchored { msg_id, .. } = &s else { panic!("{s:?}") };
+        assert!(!msg_id.is_empty(), "kotwica nie może być pusta");
+        let vis = visible_range(&s, &r, 10);
+        assert_eq!(vis, 25..35, "widok zostaje w miejscu zamiast skoczyć na dół");
+        let back = scroll_to_msg(&Scroll::Bottom, &r, &anchor_of(&r[5]), 10);
+        assert!(visible_range(&back, &r, 10).contains(&5));
+    }
+
 }

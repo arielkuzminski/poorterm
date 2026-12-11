@@ -30,10 +30,10 @@ pub fn draw(
     anim_elapsed: Duration,
 ) {
     let area = frame.area();
-    if let Mode::Preview { key, .. } = app.mode.clone() {
+    if let Mode::Preview { key, error, .. } = app.mode.clone() {
         let title = format!("podgląd · {key}");
         let proto = preview.map(|p| p.frame_at(anim_elapsed));
-        preview::render_preview(area, frame.buffer_mut(), proto, &title);
+        preview::render_preview(area, frame.buffer_mut(), proto, &title, error.as_deref());
         return;
     }
 

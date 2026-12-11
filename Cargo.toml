@@ -21,6 +21,7 @@ base64 = "0.22"
 secrecy = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 unicode-width = "0.2"
+unicode-segmentation = "1"
 rpassword = "7"
 
 [profile.release]
