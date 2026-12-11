@@ -40,7 +40,7 @@ pub struct HistoryItem {
 /// Nazwa kanału do zapytania: bez `#`, tylko bezpieczne znaki (bez kodowania w adresie).
 fn channel_query_name(name: &str) -> Result<&str, NetError> {
     let bare = name.trim_start_matches('#');
-    if !bare.is_empty() && bare.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+    if !bare.is_empty() && bare.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         Ok(bare)
     } else {
         Err(NetError::BadContent(format!("nazwa kanału: {name}")))
@@ -141,6 +141,9 @@ pub fn older_messages(
     before: &str,
     token: &str,
 ) -> Result<Vec<HistoryItem>, NetError> {
+    if before.is_empty() || before.len() > 36 || !before.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(NetError::BadContent(String::from("niepoprawny identyfikator wiadomości")));
+    }
     let url = format!("{API}/channels/{channel_id}/messages?uuid={before}&direction=up");
     let data = get_json(http, &url, Some(token))?;
     Ok(parse_history(&data))
@@ -227,9 +230,35 @@ mod tests {
             }
         }
         let spy = Spy(Mutex::new(Vec::new()));
-        older_messages(&spy, 24, "uuid-1", "tok").unwrap();
+        older_messages(&spy, 24, "0a1b2c3d-1", "tok").unwrap();
         let seen = spy.0.lock().unwrap();
         assert!(seen.iter().any(|(k, v)| k == "Authorization" && v == "tok"));
+    }
+
+    #[test]
+    fn older_rejects_bad_before_without_request() {
+        struct NoCall;
+        impl Http for NoCall {
+            fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                panic!("nie powinno być zapytania");
+            }
+            fn post_json(&self, _: &str, _: &Value, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                unreachable!()
+            }
+        }
+        let too_long = "a".repeat(37);
+        for bad in ["", "x&y=1", "a b", "../x", "a#b", too_long.as_str()] {
+            let r = older_messages(&NoCall, 24, bad, "tok");
+            assert!(matches!(r, Err(NetError::BadContent(_))), "{bad:?}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn channel_query_name_ascii_only() {
+        assert_eq!(channel_query_name("#Kanal_1-a").unwrap(), "Kanal_1-a");
+        assert!(channel_query_name("#kanał").is_err());
+        assert!(channel_query_name("#a/b").is_err());
+        assert!(channel_query_name("#").is_err());
     }
 
     #[test]

@@ -29,11 +29,27 @@ pub fn save_secret(path: &Path, value: &str) -> io::Result<()> {
         fs::create_dir_all(parent)?;
         set_mode(parent, 0o700);
     }
-    let mut file = open_private(path)?;
+    // Zapis do pliku tymczasowego (tryb 600 ustawiany na uchwycie PRZED zapisem treści), potem atomowy rename.
+    let tmp = tmp_path(path);
+    let _ = fs::remove_file(&tmp);
+    let result = write_private(&tmp, value).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Plik tymczasowy w tym samym katalogu (rename musi zostać na jednym systemie plików).
+fn tmp_path(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+fn write_private(tmp: &Path, value: &str) -> io::Result<()> {
+    let mut file = open_private(tmp)?;
+    restrict_file(&file)?;
     file.write_all(value.as_bytes())?;
-    file.sync_all().ok();
-    set_mode(path, 0o600);
-    Ok(())
+    file.sync_all()
 }
 
 /// Odczyt sekretu. Odmawia, gdy plik jest czytelny dla grupy lub innych (unix).
@@ -72,15 +88,28 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
+/// Tworzy nowy plik (`create_new`, nie podąża za istniejącym ani za dowiązaniem) z trybem 600 (unix).
 #[cfg(unix)]
 fn open_private(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
 #[cfg(not(unix))]
 fn open_private(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
+    fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// `fchmod 600` na otwartym uchwycie; błąd jest propagowany (unix). Na Windows ACL profilu.
+#[cfg(unix)]
+fn restrict_file(file: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_file: &fs::File) -> io::Result<()> {
+    Ok(())
 }
 
 /// Wynik logowania REST. `Debug` nie pokazuje tokenu (`SecretString`).
@@ -167,6 +196,47 @@ mod tests {
         fs::write(&path, "abc").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(read_secret(&path), Err(SecretError::BadPermissions(_))));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn save_secret_tightens_existing_0644_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("existing");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("token");
+        fs::write(&path, "stare").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        save_secret(&path, "nowe").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(read_secret(&path).unwrap(), "nowe");
+        // brak śladów pliku tymczasowego
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_secret_overwrites_and_leaves_no_tmp() {
+        let dir = temp("overwrite");
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("token");
+        save_secret(&path, "a").unwrap();
+        save_secret(&path, "b").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_secret_fails_when_parent_is_a_file() {
+        let dir = temp("badparent");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("plik");
+        fs::write(&blocker, "x").unwrap();
+        assert!(save_secret(&blocker.join("token"), "abc").is_err());
         let _ = fs::remove_dir_all(dir);
     }
 
