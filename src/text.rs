@@ -38,6 +38,22 @@ pub fn strip_controls(s: &str) -> String {
         .collect()
 }
 
+/// Treść paniki bez znaków sterujących i krótka (trafia na ekran).
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let raw = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    strip_controls(&raw).chars().take(120).collect()
+}
+
+/// Wykonuje `f`; panikę zamienia w `Err` z krótką, bezpieczną treścią (wątki robocze nie mogą
+/// ginąć po cichu, bo hook paniki w wątkach pobocznych niczego nie wypisuje).
+pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| panic_message(p.as_ref()))
+}
+
 /// Tekst bez kodów formatowania IRC i znaków sterujących, w jednej linii (do paska odpowiedzi,
 /// cytatów). Kody kolorów nie zostawiają cyfr.
 pub fn plain_text(s: &str) -> String {

@@ -435,11 +435,7 @@ fn handle_action(
                 let tx = ctx.tx.clone();
                 let token = SecretString::from(token.expose_secret().to_string());
                 let before = before.to_string();
-                thread::spawn(move || {
-                    let result = api::older_messages(http.as_ref(), id, &before, token.expose_secret())
-                        .map_err(|e| e.to_string());
-                    let _ = tx.send(AppEvent::Data(DataEvent::Older(result)));
-                });
+                thread::spawn(move || load_older_job(http.as_ref(), id, &before, token.expose_secret(), &tx));
             }
             (None, _, _) => app.status = String::from("starsza historia wymaga logowania tokenem"),
             _ => {}
@@ -676,20 +672,10 @@ fn classify_fetch_error(e: &NetError) -> ImageError {
     ImageError { transient, message: e.to_string() }
 }
 
-/// Treść paniki bez znaków sterujących i krótka (trafia na ekran).
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    let raw = payload
-        .downcast_ref::<&str>()
-        .map(|s| (*s).to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_default();
-    raw.chars().filter(|c| !c.is_control()).take(120).collect()
-}
-
 /// Wykonuje zadanie, a panikę (dekoder na złośliwym pliku) zamienia w trwały `ImageError`.
 fn guard_job<T>(job: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError> {
     std::panic::catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|payload| {
-        let detail = panic_message(payload.as_ref());
+        let detail = crate::text::panic_message(payload.as_ref());
         Err(ImageError::permanent(format!("panika dekodera: {detail}")))
     })
 }
@@ -759,15 +745,29 @@ fn forward_input_event(ev: &Event) -> bool {
 
 fn spawn_input_thread(tx: mpsc::Sender<AppEvent>) {
     thread::spawn(move || {
-        while let Ok(ev) = crossterm::event::read() {
-            if !forward_input_event(&ev) {
-                continue;
+        let panicked = crate::text::catch_panic(|| {
+            while let Ok(ev) = crossterm::event::read() {
+                if !forward_input_event(&ev) {
+                    continue;
+                }
+                if tx.send(AppEvent::Input(ev)).is_err() {
+                    break;
+                }
             }
-            if tx.send(AppEvent::Input(ev)).is_err() {
-                break;
-            }
+        });
+        if let Err(detail) = panicked {
+            let _ = tx.send(AppEvent::Net(NetEvent::Warning(format!("wątek wejścia zatrzymany: {detail}"))));
         }
     });
+}
+
+/// Pobiera starszą historię; ZAWSZE wysyła `Older` (także po panice), żeby `older_loading` nie został `true`.
+fn load_older_job(http: &dyn Http, id: u64, before: &str, token: &str, tx: &mpsc::Sender<AppEvent>) {
+    let result = crate::text::catch_panic(|| {
+        api::older_messages(http, id, before, token).map_err(|e| e.to_string())
+    })
+    .unwrap_or_else(|detail| Err(format!("panika wątku historii: {detail}")));
+    let _ = tx.send(AppEvent::Data(DataEvent::Older(result)));
 }
 
 /// Pobiera kanał, historię i listy emotek w jednym wątku (REST, bez logowania).
@@ -777,22 +777,31 @@ fn spawn_history_refresh(
     channel: String,
     tx: mpsc::Sender<AppEvent>,
 ) {
-    thread::spawn(move || {
-        let info = match api::channel_info(http.as_ref(), &channel) {
-            Ok(info) => info,
-            Err(e) => {
-                let _ = tx.send(AppEvent::Data(DataEvent::Channel(Err(e.to_string()))));
-                return;
-            }
-        };
-        let id = info.id;
-        let _ = tx.send(AppEvent::Data(DataEvent::Channel(Ok(info))));
-        let history = api::latest_messages(http.as_ref(), id).map_err(|e| e.to_string());
-        let _ = tx.send(AppEvent::Data(DataEvent::History(history)));
-        let global = api::global_emotes(http.as_ref(), cache.as_ref()).unwrap_or_default();
-        let channel_list = api::channel_emotes(http.as_ref(), cache.as_ref(), id).unwrap_or_default();
-        let _ = tx.send(AppEvent::Data(DataEvent::Emotes { global, channel: channel_list }));
-    });
+    thread::spawn(move || guarded_history_refresh(http.as_ref(), cache.as_ref(), &channel, &tx));
+}
+
+/// Jak `history_refresh`, ale panika kończy się zdarzeniem z błędem (UI pokaże go w statusie).
+fn guarded_history_refresh(http: &dyn Http, cache: &DiskCache, channel: &str, tx: &mpsc::Sender<AppEvent>) {
+    if let Err(detail) = crate::text::catch_panic(|| history_refresh(http, cache, channel, tx)) {
+        let _ = tx.send(AppEvent::Data(DataEvent::History(Err(format!("panika wątku historii: {detail}")))));
+    }
+}
+
+fn history_refresh(http: &dyn Http, cache: &DiskCache, channel: &str, tx: &mpsc::Sender<AppEvent>) {
+    let info = match api::channel_info(http, channel) {
+        Ok(info) => info,
+        Err(e) => {
+            let _ = tx.send(AppEvent::Data(DataEvent::Channel(Err(e.to_string()))));
+            return;
+        }
+    };
+    let id = info.id;
+    let _ = tx.send(AppEvent::Data(DataEvent::Channel(Ok(info))));
+    let history = api::latest_messages(http, id).map_err(|e| e.to_string());
+    let _ = tx.send(AppEvent::Data(DataEvent::History(history)));
+    let global = api::global_emotes(http, cache).unwrap_or_default();
+    let channel_list = api::channel_emotes(http, cache, id).unwrap_or_default();
+    let _ = tx.send(AppEvent::Data(DataEvent::Emotes { global, channel: channel_list }));
 }
 
 /// Wynik logowania: sposób autoryzacji i ewentualne ostrzeżenie dla statusu (np. nieudany zapis tokenu).
@@ -1058,6 +1067,43 @@ fn build_picker(mode: ImageProtocol) -> Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Http, który zawsze panikuje (symulacja błędu w kodzie wątku pomocniczego).
+    struct PanickingHttp;
+    impl Http for PanickingHttp {
+        fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+            panic!("awaria\x1b[31m testowa");
+        }
+        fn post_json(
+            &self,
+            _: &str,
+            _: &serde_json::Value,
+            _: &[(&str, &str)],
+        ) -> Result<crate::net::HttpResponse, NetError> {
+            panic!("awaria");
+        }
+    }
+
+    #[test]
+    fn history_thread_panic_reports_event() {
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+        let cache = DiskCache::new(std::env::temp_dir().join("poorterm-test-nonexistent-cache"));
+        guarded_history_refresh(&PanickingHttp, &cache, "kanal", &tx);
+        match rx.try_recv().unwrap() {
+            AppEvent::Data(DataEvent::History(Err(msg))) => {
+                assert!(msg.contains("panika"), "{msg}");
+                assert!(!msg.chars().any(char::is_control), "{msg:?}");
+            }
+            _ => panic!("oczekiwano History(Err)"),
+        }
+    }
+
+    #[test]
+    fn older_thread_panic_still_sends_older_event() {
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+        load_older_job(&PanickingHttp, 1, "5", "tok", &tx);
+        assert!(matches!(rx.try_recv().unwrap(), AppEvent::Data(DataEvent::Older(Err(_)))));
+    }
 
     #[test]
     fn dropped_background_job_releases_inflight_key() {

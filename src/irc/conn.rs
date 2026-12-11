@@ -109,7 +109,7 @@ pub fn spawn(auth: Auth, channel: String, events: mpsc::Sender<AppEvent>, log: O
             if !emit(&events, NetEvent::Connecting) {
                 return;
             }
-            let outcome = run_connection(&auth, &channel, &rx, &events, log.as_deref(), &mut backoff);
+            let outcome = guard_connection(|| run_connection(&auth, &channel, &rx, &events, log.as_deref(), &mut backoff));
             match outcome {
                 Ok(()) => {
                     // Zakończenie bez błędu: zamknięcie przez UI — nie ponawiamy.
@@ -141,6 +141,13 @@ pub fn spawn(auth: Auth, channel: String, events: mpsc::Sender<AppEvent>, log: O
         }
     });
     IrcHandle { tx }
+}
+
+/// Panika w ciele połączenia nie może uśmiercić wątku bez zdarzenia (UI zostałoby na „połączono”):
+/// zamieniamy ją w `Lost`, co daje `Disconnected` i ponowienie z opóźnieniem.
+fn guard_connection(f: impl FnOnce() -> Result<(), ConnError>) -> Result<(), ConnError> {
+    crate::text::catch_panic(f)
+        .unwrap_or_else(|detail| Err(ConnError::Lost(format!("panika wątku połączenia: {detail}"))))
 }
 
 enum ConnError {
@@ -494,6 +501,20 @@ fn run_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_panic_becomes_lost_with_safe_message() {
+        let result = guard_connection(|| panic!("zły\x1b[31m stan\n"));
+        match result {
+            Err(ConnError::Lost(msg)) => {
+                assert!(msg.starts_with("panika wątku połączenia"), "{msg}");
+                assert!(!msg.chars().any(char::is_control), "{msg:?}");
+            }
+            _ => panic!("oczekiwano Lost"),
+        }
+        assert!(matches!(guard_connection(|| Err(ConnError::UiClosed)), Err(ConnError::UiClosed)));
+        assert!(guard_connection(|| Ok(())).is_ok());
+    }
 
     fn handle() -> (IrcHandle, mpsc::Receiver<Vec<String>>) {
         let (tx, rx) = mpsc::channel();
