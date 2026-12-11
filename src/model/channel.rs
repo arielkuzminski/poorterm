@@ -104,15 +104,17 @@ impl Channel {
             }
             ServerEvent::Mode { change, nick: Some(nick), .. } => self.on_mode(change, nick),
             ServerEvent::Joined { nick, channel_id, .. } => {
-                self.users.entry(nick.clone()).or_default().last_active = Some(now);
-                if nick == &self.my_nick || self.my_nick.is_empty() {
-                    self.my_nick = nick.clone();
+                if !nick.is_empty() {
+                    self.users.entry(nick.clone()).or_default().last_active = Some(now);
+                    if nick == &self.my_nick || self.my_nick.is_empty() {
+                        self.my_nick = nick.clone();
+                    }
                 }
                 if channel_id.is_some() && self.id.is_none() {
                     self.id = *channel_id;
                 }
             }
-            ServerEvent::Parted { nick, .. } => {
+            ServerEvent::Parted { nick, .. } | ServerEvent::Quit { nick } => {
                 self.users.remove(nick);
             }
             ServerEvent::NickChanged { old, new } => {
@@ -211,7 +213,13 @@ impl Channel {
         if !self.outbox.can_send(now) {
             return None;
         }
-        let flat: String = text.split(['\r', '\n']).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let flat: String = text
+            .split(['\r', '\n'])
+            .map(|part| part.chars().filter(|c| !c.is_control()).collect::<String>())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         if flat.is_empty() {
             return None;
         }
@@ -508,6 +516,18 @@ mod tests {
         assert!(out[0].contains("BATCH +") && out[0].contains("multiline #pancernik"));
         assert!(out.last().unwrap().starts_with("BATCH -"));
         assert!(out[1..out.len() - 1].iter().all(|l| l.len() <= 512));
+    }
+
+    #[test]
+    fn compose_strips_control_chars_including_ctcp_and_nul() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        let out = c.compose("\x01ACTION\x01 hej\0\x1b[31m", None, t0).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].ends_with(":ACTION hej[31m"), "{out:?}");
+        assert!(!out[0].contains(['\x01', '\0', '\x1b']));
+        // Same znaki sterujące = pusta wiadomość (odrzucona przed wysłaniem).
+        assert!(c.compose("\x00\x01\x07", None, t0 + Duration::from_secs(1)).is_none());
     }
 
     #[test]

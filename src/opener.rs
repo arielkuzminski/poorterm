@@ -12,15 +12,18 @@ pub fn validate_url(u: &str) -> Option<&str> {
     if ok_scheme && clean && u.len() > 8 { Some(u) } else { None }
 }
 
-/// Uruchamia proces w tle z wyciszonym stdin/stdout/stderr, żeby komunikaty przeglądarki nie psuły TUI.
+/// Uruchamia proces w tle z wyciszonym stdin/stdout/stderr i zbiera status w wątku (bez zombie na Unixie).
 fn spawn_detached(program: &str, args: &[&str]) -> io::Result<()> {
-    Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

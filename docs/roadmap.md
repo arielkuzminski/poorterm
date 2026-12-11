@@ -9,5 +9,5 @@
 
 ## Zależności
 - v1 wymaga researchu 01–06, 08, 09 oraz ADR-0002, 0003, 0005, 0006 (wszystkie spełnione).
-- M4 wymaga researchu 05 i ADR-0004.
+- M4 wymaga researchu 05 oraz ADR-0004 i ADR-0008 (proponowany; wieloplatformowość w ADR-0007).
 - M5 wymaga researchu 07.

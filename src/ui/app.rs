@@ -389,9 +389,14 @@ impl App {
         }
     }
 
-    /// Pasek stanu: kanał, nick, połączenie, nowe wiadomości, status.
+    /// Pasek stanu: kanał (z liczbą osób), nick, połączenie, nowe wiadomości, status.
     pub fn status_line(&self) -> String {
-        let mut parts = vec![self.channel.name.clone()];
+        let chan = if self.channel.users.is_empty() {
+            self.channel.name.clone()
+        } else {
+            format!("{} ({})", self.channel.name, self.channel.users.len())
+        };
+        let mut parts = vec![chan];
         if !self.channel.my_nick.is_empty() {
             parts.push(self.channel.my_nick.clone());
         }
@@ -564,5 +569,28 @@ mod tests {
         assert!(matches!(app.scroll, Scroll::Anchored { .. }));
         app.on_key(key(KeyCode::Char('s')), t0, 3);
         assert!(app.channel.timeline.get("m1").unwrap().spoiler_revealed);
+    }
+
+    #[test]
+    fn status_line_shows_user_count_in_parens() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        assert!(app.status_line().starts_with("#pancernik · "));
+
+        app.apply(
+            &ServerEvent::Names {
+                channel: "#pancernik".into(),
+                entries: vec![("ala".into(), "@".into()), ("ola".into(), String::new())],
+            },
+            t0,
+        );
+        assert!(app.status_line().starts_with("#pancernik (2) · "));
+
+        app.apply(&ServerEvent::Joined { channel: "#pancernik".into(), nick: "jan".into(), channel_id: None }, t0);
+        assert!(app.status_line().starts_with("#pancernik (3) · "));
+
+        app.apply(&ServerEvent::Parted { channel: "#pancernik".into(), nick: "ola".into() }, t0);
+        app.apply(&ServerEvent::Quit { nick: "jan".into() }, t0);
+        assert!(app.status_line().starts_with("#pancernik (1) · "));
     }
 }

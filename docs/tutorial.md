@@ -8,18 +8,17 @@ Działa:
 
 - czytanie i pisanie na jednym kanale (domyślnie `#pancernik`), także długich wiadomości (`BATCH multiline`),
 - logowanie tokenem REST (zapisywanym z prawami `600`, także po interaktywnym wpisaniu hasła),
-- emotki w linii tekstu (Kitty, iTerm2, Sixel; w trybie półbloków czytelne nazwy tekstowe; na Retina/HiDPI wariant `/2x`),
-- miniatury obrazków (PNG/APNG, JPEG, WebP, GIF, BMP, ICO, TIFF) i pełnoekranowy podgląd skalowany przy zmianie rozmiaru okna,
+- emotki (w tym animowane GIF, APNG i WebP) w linii tekstu (Kitty, iTerm2, Sixel; w trybie półbloków czytelne nazwy tekstowe; na Retina/HiDPI wariant `/2x`),
+- miniatury obrazków i animacji (GIF, APNG, animowany WebP, PNG, JPEG, BMP, ICO, TIFF) oraz pełnoekranowy podgląd skalowany przy zmianie rozmiaru okna,
 - odpowiedzi z cytatem (wysyłanie i wyświetlanie) oraz karty osadzeń z cytowanymi wiadomościami,
-- odznaki (w tym rangi z historii REST), kolory nicków, formatowanie IRC i odsłanianie spoilerów (`s`),
+- odznaki (w tym rangi z historii REST), kolory nicków (z automatycznym rozjaśnianiem zbyt ciemnych kolorów), wysokokontrastowe linki, formatowanie IRC i odsłanianie spoilerów (`s`),
 - wyróżnianie własnych wiadomości (podkreślony nick i `›`) oraz wiadomości skierowanych do Ciebie (wzmianka lub odpowiedź — delikatne podświetlenie tła),
 - otwieranie linków w domyślnej przeglądarce (`open`, `xdg-open`, `rundll32.exe`) lub zewnętrznym odtwarzaczu (`config.player`, klawisz `p`),
-- przewijanie klawiaturą i kółkiem myszy oraz ładowanie starszej historii (wymaga tokenu).
+- przewijanie klawiaturą i opcjonalnie kółkiem myszy (`mouse = true`) oraz ładowanie starszej historii (wymaga tokenu).
 
 Nie działa jeszcze (zaplanowane na M4/M5):
 
-- powiadomienia dźwiękowe przy wzmiance/odpowiedzi (czeka na research 10 i ADR-0007),
-- animowane emotki i GIF-y (rysuje się pierwsza widoczna klatka),
+- powiadomienia dźwiękowe przy wzmiance/odpowiedzi (czeka na research 10 i osobny ADR),
 - ankiety (głosowanie), przypięte wiadomości, oceny, moderacja i wiele kanałów naraz (M5),
 - wysyłanie załączników.
 
@@ -44,6 +43,7 @@ channel = "#pancernik"            # domyślny kanał
 user = "twoj_nick"                # podpowiedź loginu przy pytaniu o hasło
 protocol = "auto"                 # auto | kitty | iterm2 | sixel | halfblocks
 player = ["mpv", "{url}"]         # opcjonalny odtwarzacz wideo/audio (klawisz p)
+mouse = false                     # true włącza kółko myszy (zaznaczanie tekstu wymaga wtedy Shift/Option)
 # irc_log = "/ścieżka/do/irc.log" # opcjonalny log ruchu IRC (maskuje sekrety, prawa 600)
 ```
 
@@ -55,7 +55,7 @@ Klient próbuje kolejno trzech sposobów:
 
 1. **Zapisany token.** Plik `~/.local/state/poorterm/token` (prawa `600` w katalogu `700`). Przy zbyt szerokich uprawnieniach na Unixie klient przerwie start i poprosi o `chmod 600`.
 2. **Zmienne środowiskowe** `POORTERM_USER` i `POORTERM_PASSWORD`. Klient loguje się przez REST i zapisuje token.
-3. **Pytanie w terminalu.** Login (jeśli nie ma go w `config.toml`) i hasło bez echa → logowanie przez REST i zapis tokenu (zapasowo `LOGIN` na IRC, gdyby REST odmówił).
+3. **Pytanie w terminalu.** Login (jeśli nie ma go w `config.toml`) i hasło bez echa → logowanie przez REST i zapis tokenu (odrzucenie 4xx od razu zgłasza błąd; zapasowy `LOGIN` na IRC używany jest tylko przy awarii sieci/5xx REST).
 
 Jeśli serwer wymaga kodu z e-maila (HTTP 402), klient zapyta o kod i po weryfikacji zapisze token.
 
@@ -93,7 +93,7 @@ Wysyłanie ma ograniczenie tempa (300 ms). Gdy piszesz zbyt szybko, zobaczysz �
 |---|---|
 | `PgUp` `PgDn` | przewija o stronę |
 | `Ctrl+U` `Ctrl+D` | przewija o pół strony (wygodne na laptopach i MacBookach) |
-| Kółko myszy | przewija po 3 wiersze |
+| Kółko myszy (`mouse = true`) | przewija po 3 wiersze (domyślnie wyłączone, żeby nie blokować zaznaczania tekstu) |
 | Przewinięcie w górę na samym szczycie | ładuje starsze wiadomości z REST (wymaga tokenu) |
 
 Nowe wiadomości, gdy jesteś przewinięty w górę, nie przesuwają widoku — w pasku stanu rośnie licznik `↓ N nowych`.
@@ -134,7 +134,7 @@ Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem. Zmiana r
 
 ## 10. Pasek stanu
 
-Na dole widać: kanał, Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`), licznik `↓ N nowych` oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` i wznawia połączenie.
+Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pancernik (142)`), Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`), licznik `↓ N nowych` oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` i wznawia połączenie.
 
 ## 11. Rozwiązywanie problemów
 
@@ -154,7 +154,7 @@ Na dole widać: kanał, Twój nick, stan połączenia (`łączenie…`, `połąc
 
 | Plik | Po co |
 |---|---|
-| `~/.config/poorterm/config.toml` | kanał, login, `protocol`, `player`, opcjonalny `irc_log` |
+| `~/.config/poorterm/config.toml` | kanał, login, `protocol`, `player`, `mouse`, opcjonalny `irc_log` |
 | `~/.config/poorterm/env` | opcjonalne zmienne `POORTERM_*` (poza repo, prawa `600`) |
 | `~/.local/state/poorterm/token` | token logowania (prawa `600`, katalog `700`) |
 | `~/.cache/poorterm/` | cache obrazków, emotek i list JSON (automatycznie przycinany do 100 MiB) |

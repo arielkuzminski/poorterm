@@ -36,6 +36,7 @@ pub enum ServerEvent {
     NickChanged { old: String, new: String },
     Joined { channel: String, nick: String, channel_id: Option<u64> },
     Parted { channel: String, nick: String },
+    Quit { nick: String },
     Names { channel: String, entries: Vec<(String, String)> },
     Mode { channel: String, change: String, nick: Option<String> },
     Message(ChatLine),
@@ -56,6 +57,7 @@ struct OpenBatch {
     open: RawMessage,
     text: String,
     lines: usize,
+    truncated: bool,
 }
 
 const MAX_OPEN_BATCHES: usize = 64;
@@ -95,6 +97,10 @@ impl Decoder {
                 },
                 None => ServerEvent::Other(msg),
             }),
+            "QUIT" => one(match msg.nick() {
+                Some(nick) if !nick.is_empty() => ServerEvent::Quit { nick: nick.to_string() },
+                _ => ServerEvent::Other(msg),
+            }),
             "NICK" => one(match (msg.nick(), msg.params.first()) {
                 (Some(old), Some(new)) => ServerEvent::NickChanged { old: old.to_string(), new: new.clone() },
                 _ => ServerEvent::Other(msg),
@@ -121,13 +127,19 @@ impl Decoder {
             if msg.params.get(1).map(String::as_str) == Some("multiline")
                 && self.batches.len() < MAX_OPEN_BATCHES
             {
-                self.batches.insert(id.to_string(), OpenBatch { open: msg, text: String::new(), lines: 0 });
+                self.batches.insert(
+                    id.to_string(),
+                    OpenBatch { open: msg, text: String::new(), lines: 0, truncated: false },
+                );
             }
             return Vec::new();
         }
         if let Some(id) = reference.strip_prefix('-') {
             return match self.batches.remove(id) {
-                Some(batch) => {
+                Some(mut batch) => {
+                    if batch.truncated {
+                        batch.text.push_str(" … [obcięto]");
+                    }
                     let target = batch.open.params.get(2).cloned().unwrap_or_default();
                     one(ServerEvent::Message(chat_line(&batch.open, target, batch.text, false)))
                 }
@@ -142,7 +154,7 @@ impl Decoder {
         let text = msg.params.get(1).cloned().unwrap_or_default();
         if let Some(batch_id) = msg.tag("batch") {
             if let Some(batch) = self.batches.get_mut(batch_id) {
-                if batch.text.len() + text.len() <= MAX_BATCH_BYTES {
+                if !batch.truncated && batch.text.len() + text.len() <= MAX_BATCH_BYTES {
                     if msg.tag("multiline-concat").is_some() {
                         batch.text.push_str(&text);
                     } else {
@@ -152,6 +164,8 @@ impl Decoder {
                         batch.text.push_str(&text);
                     }
                     batch.lines += 1;
+                } else {
+                    batch.truncated = true;
                 }
                 return Vec::new();
             }
@@ -248,10 +262,13 @@ fn names_event(msg: &RawMessage) -> ServerEvent {
         .last()
         .map(|list| {
             list.split_whitespace()
-                .map(|raw| {
+                .filter_map(|raw| {
                     let nick = raw.trim_start_matches(['~', '&', '@', '%', '+']);
+                    if nick.is_empty() {
+                        return None;
+                    }
                     let prefix = &raw[..raw.len() - nick.len()];
-                    (nick.to_string(), prefix.to_string())
+                    Some((nick.to_string(), prefix.to_string()))
                 })
                 .collect()
         })
@@ -367,5 +384,17 @@ mod tests {
         assert_eq!(entries[0], ("nick1".to_string(), "@".to_string()));
         assert_eq!(entries[1], ("nick2".to_string(), "+".to_string()));
         assert_eq!(entries[2], ("nick3".to_string(), String::new()));
+    }
+
+    #[test]
+    fn oversized_batch_marks_truncation() {
+        let mut dec = Decoder::new();
+        let big = "a".repeat(10_000);
+        let l1 = format!("@batch=b :n!u@h PRIVMSG #k :{big}");
+        let l2 = format!("@batch=b :n!u@h PRIVMSG #k :{big}");
+        let events = feed_all(&mut dec, &[":n!u@h BATCH +b multiline #k", &l1, &l2, "BATCH -b"]);
+        assert_eq!(events.len(), 1);
+        let ServerEvent::Message(line) = &events[0] else { panic!("{events:?}") };
+        assert!(line.text.ends_with(" … [obcięto]"), "brak znacznika obcięcia");
     }
 }

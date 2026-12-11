@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashSet,
-    io::{self, Write},
+    io::{self, IsTerminal, Read, Write},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -11,11 +11,11 @@ use std::{
 use crossterm::{
     event::{DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind},
     execute,
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, disable_raw_mode, enable_raw_mode},
 };
 use ratatui_image::{
     FontSize,
-    picker::{Picker, ProtocolType},
-    protocol::Protocol,
+    picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions},
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -28,7 +28,7 @@ use crate::{
         conn::{self, IrcHandle},
         session::Auth,
     },
-    media::{self, ImageStore},
+    media::{self, AnimatedProtocol, EncodeTarget, ImageStore},
     model::{Channel, Message},
     net::{
         Http, UreqHttp,
@@ -40,7 +40,7 @@ use crate::{
     ui::{
         self,
         app::{Action, App, Mode},
-        chat_view::{missing_images, visible_range},
+        chat_view::{missing_images, next_anim_delay, visible_range},
         layout::LayoutOpts,
     },
 };
@@ -65,8 +65,10 @@ pub fn plan_auth(token_ok: bool, env_user: Option<String>, env_pass: Option<Stri
 }
 
 const IMAGE_WORKERS: usize = 4;
-const THUMB_BUDGET: usize = 8 * 1024 * 1024;
+const THUMB_BUDGET: usize = 16 * 1024 * 1024;
 const MAX_THUMB_ROWS: u16 = 6;
+const MIN_ANIM_TICK: Duration = Duration::from_millis(33);
+const IDLE_TICK: Duration = Duration::from_millis(100);
 
 /// Rodzaj zadania dekodowania i kodowania w wątku `Pool`.
 enum JobKind {
@@ -113,7 +115,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images };
     let mut app = App::new(channel, opts);
     let mut images = ImageStore::new(THUMB_BUDGET);
-    let mut preview: Option<Protocol> = None;
+    let mut preview: Option<AnimatedProtocol> = None;
     let mut ctx = Ctx {
         http,
         cache,
@@ -132,9 +134,19 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if let Ok(size) = terminal.size() {
         ctx.term_size = (size.width, size.height);
     }
-    let _ = execute!(io::stdout(), EnableMouseCapture);
+    if config.mouse {
+        // Panic hook ratatui nie wyłącza raportowania myszy — dopinamy czyszczenie przed przywróceniem.
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
+            prev_hook(info);
+        }));
+        let _ = execute!(io::stdout(), EnableMouseCapture);
+    }
     let result = event_loop(&mut terminal, &mut app, &mut images, &mut preview, &mut ctx, &rx, &irc);
-    let _ = execute!(io::stdout(), DisableMouseCapture);
+    if config.mouse {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
     ratatui::restore();
     result?;
     match ctx.quit_error.take() {
@@ -158,29 +170,61 @@ struct Ctx {
     quit_error: Option<String>,
 }
 
+fn visible_anim_delay(
+    app: &mut App,
+    images: &ImageStore,
+    preview: Option<&AnimatedProtocol>,
+    elapsed: Duration,
+) -> Option<Duration> {
+    if matches!(app.mode, Mode::Preview { .. }) {
+        return preview.and_then(|p| p.next_change_in(elapsed));
+    }
+    let height = app.view_height;
+    let scroll = app.scroll.clone();
+    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
+    let range = visible_range(&scroll, rows, height);
+    next_anim_delay(rows, range, images, elapsed)
+}
+
 fn event_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
     images: &mut ImageStore,
-    preview: &mut Option<Protocol>,
+    preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
     rx: &mpsc::Receiver<AppEvent>,
     irc: &IrcHandle,
 ) -> Result<(), String> {
+    let anim_epoch = Instant::now();
     let mut dirty = true;
     loop {
         if dirty {
-            terminal
-                .draw(|f| ui::draw(f, app, images, preview.as_ref()))
-                .map_err(|e| e.to_string())?;
+            let elapsed = Instant::now().duration_since(anim_epoch);
+            let _ = execute!(io::stdout(), BeginSynchronizedUpdate);
+            let draw_res = terminal.draw(|f| ui::draw(f, app, images, preview.as_ref(), elapsed));
+            let _ = execute!(io::stdout(), EndSynchronizedUpdate);
+            draw_res.map_err(|e| e.to_string())?;
             dirty = false;
         }
-        let first = rx.recv_timeout(Duration::from_millis(100));
+        let anim_delay = visible_anim_delay(
+            app,
+            images,
+            preview.as_ref(),
+            Instant::now().duration_since(anim_epoch),
+        );
+        let timeout = anim_delay
+            .map(|d| d.clamp(MIN_ANIM_TICK, IDLE_TICK))
+            .unwrap_or(IDLE_TICK);
+        let first = rx.recv_timeout(timeout);
         let mut quit = false;
         let mut events: Vec<AppEvent> = Vec::new();
         match first {
             Ok(ev) => events.push(ev),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if anim_delay.is_some_and(|d| d <= IDLE_TICK) {
+                    dirty = true;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         while let Ok(ev) = rx.try_recv() {
@@ -189,9 +233,9 @@ fn event_loop(
         let had_events = !events.is_empty();
         let now = Instant::now();
         for ev in events {
-            dirty = true;
             match ev {
                 AppEvent::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => {
+                    dirty = true;
                     let actions = app.on_key(k, now, app.view_height);
                     for action in actions {
                         if handle_action(action, app, terminal, preview, ctx, irc) {
@@ -206,16 +250,16 @@ fn event_loop(
                         _ => None,
                     };
                     if let Some(d) = delta {
+                        dirty = true;
                         for action in app.on_scroll(d) {
                             if handle_action(action, app, terminal, preview, ctx, irc) {
                                 quit = true;
                             }
                         }
-                    } else {
-                        dirty = false;
                     }
                 }
                 AppEvent::Input(Event::Resize(w, h)) => {
+                    dirty = true;
                     ctx.term_size = (w, h);
                     let _ = terminal.clear();
                     if let Mode::Preview { key, image_url, .. } = app.mode.clone() {
@@ -225,10 +269,19 @@ fn event_loop(
                         submit_full(ctx, full_key, image_url, app.opts.font);
                     }
                 }
-                AppEvent::Input(_) => dirty = false,
-                AppEvent::Net(net) => handle_net(net, app, ctx, now),
-                AppEvent::Data(data) => handle_data(data, app, ctx),
-                AppEvent::Image(ready) => handle_image(ready, app, images, preview, ctx),
+                AppEvent::Input(_) => {}
+                AppEvent::Net(net) => {
+                    dirty = true;
+                    handle_net(net, app, ctx, now);
+                }
+                AppEvent::Data(data) => {
+                    dirty = true;
+                    handle_data(data, app, ctx);
+                }
+                AppEvent::Image(ready) => {
+                    dirty = true;
+                    handle_image(ready, app, images, preview, ctx);
+                }
             }
             if quit || ctx.quit_error.is_some() {
                 break;
@@ -250,7 +303,7 @@ fn handle_action(
     action: Action,
     app: &mut App,
     terminal: &mut ratatui::DefaultTerminal,
-    preview: &mut Option<Protocol>,
+    preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
     irc: &IrcHandle,
 ) -> bool {
@@ -339,6 +392,7 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             ctx.quit_error = Some(msg);
         }
         NetEvent::Disconnected { reason, retry_in } => {
+            app.channel.users.clear();
             app.connection = format!("rozłączono ({reason}), ponawiam za {}s", retry_in.as_secs());
         }
     }
@@ -392,14 +446,16 @@ fn handle_image(
     ready: ImageReady,
     app: &mut App,
     images: &mut ImageStore,
-    preview: &mut Option<Protocol>,
+    preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
 ) {
     match ready {
         ImageReady::Emote { file, proto } => {
-            ctx.inflight.remove(&format!("emote:{file}"));
-            if let Ok(p) = proto {
-                images.put_emote(&file, p);
+            let key = format!("emote:{file}");
+            ctx.inflight.remove(&key);
+            match proto {
+                Ok(p) => images.put_emote(&file, p),
+                Err(_) => images.failed(&key),
             }
         }
         ImageReady::Thumb { key, result } => {
@@ -462,34 +518,31 @@ fn submit_image(ctx: &mut Ctx, prio: Priority, url: String, kind: JobKind) {
             let fetched = fetch_image(http.as_ref(), cache.as_ref(), &url).map_err(|e| e.to_string());
             let ev = match kind {
                 JobKind::Emote { file, font } => {
-                    let proto = fetched
-                        .and_then(|b| media::decode_representative(&b).map_err(|e| e.to_string()))
-                        .and_then(|img| {
-                            let canvas = media::emote_canvas(&img, font);
-                            media::encode(&picker, canvas, 2, 1)
-                        });
+                    let proto = fetched.and_then(|b| {
+                        media::encode_animated(&picker, &b, EncodeTarget::Emote { font }).map(|(p, _)| p)
+                    });
                     ImageReady::Emote { file, proto }
                 }
                 JobKind::Thumb { key, font, width } => {
-                    let result = fetched
-                        .and_then(|b| media::decode_representative(&b).map_err(|e| e.to_string()))
-                        .and_then(|img| {
-                            let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
-                            let (cols, rows) =
-                                media::thumb_cells(img.width(), img.height(), font, MAX_THUMB_ROWS, max_cols);
-                            let budget = img.width() as usize * img.height() as usize * 4;
-                            media::encode(&picker, img, cols, rows).map(|p| (p, budget))
-                        });
+                    let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
+                    let result = fetched.and_then(|b| {
+                        media::encode_animated(
+                            &picker,
+                            &b,
+                            EncodeTarget::Thumb { font, max_rows: MAX_THUMB_ROWS, max_cols },
+                        )
+                    });
                     ImageReady::Thumb { key, result }
                 }
                 JobKind::Full { key, font, max_cols, max_rows } => {
-                    let result = fetched
-                        .and_then(|b| media::decode_representative(&b).map_err(|e| e.to_string()))
-                        .and_then(|img| {
-                            let (cols, rows) =
-                                media::thumb_cells(img.width(), img.height(), font, max_rows, max_cols);
-                            media::encode(&picker, img, cols, rows)
-                        });
+                    let result = fetched.and_then(|b| {
+                        media::encode_animated(
+                            &picker,
+                            &b,
+                            EncodeTarget::Full { font, max_rows, max_cols },
+                        )
+                        .map(|(p, _)| p)
+                    });
                     ImageReady::Full { key, result }
                 }
             };
@@ -569,6 +622,7 @@ fn resolve_auth(config: &Config, http: &dyn Http) -> Result<Auth, String> {
 }
 
 /// `POST /api/auth/login`; przy 402 pyta o kod z e-maila. Po sukcesie zapisuje token.
+/// Odrzucone dane (4xx) przerywają logowanie od razu; fallback do `LOGIN` tylko przy awarii sieci/5xx.
 fn rest_login_flow(http: &dyn Http, user: &str, pass: &str) -> Result<Auth, String> {
     match auth::rest_login(http, user, pass) {
         Ok(LoginOutcome::Token(t)) => {
@@ -582,11 +636,18 @@ fn rest_login_flow(http: &dyn Http, user: &str, pass: &str) -> Result<Auth, Stri
                     let _ = auth::save_secret(&auth::token_path(), t.expose_secret());
                     Ok(Auth::Token(t))
                 }
-                _ => Ok(password_auth(user, pass)),
+                Ok(LoginOutcome::Rejected) | Ok(LoginOutcome::NeedsEmailCode { .. }) => {
+                    Err(String::from("nieprawidłowy kod weryfikacyjny z e-maila"))
+                }
+                Err(_) => {
+                    eprintln!("Weryfikacja REST niedostępna — próbuję zwykłego LOGIN na IRC.");
+                    Ok(password_auth(user, pass))
+                }
             }
         }
-        Ok(LoginOutcome::Rejected) | Err(_) => {
-            eprintln!("Logowanie REST nieudane — próbuję zwykłego LOGIN na IRC.");
+        Ok(LoginOutcome::Rejected) => Err(String::from("logowanie odrzucone — sprawdź login i hasło")),
+        Err(_) => {
+            eprintln!("Logowanie REST niedostępne — próbuję zwykłego LOGIN na IRC.");
             Ok(password_auth(user, pass))
         }
     }
@@ -604,16 +665,81 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_string())
 }
 
+/// Czy działamy w iTerm2 (`TERM_PROGRAM` lub `LC_TERMINAL`).
+/// iTerm2 odpowiada na sondę Kitty, ale ma błędy w Kitty Unicode Placeholders (`U=1`),
+/// więc w trybie `auto` wybieramy jego natywny protokół `Iterm2` (OSC 1337).
+fn is_iterm2() -> bool {
+    std::env::var("TERM_PROGRAM").is_ok_and(|v| v.contains("iTerm"))
+        || std::env::var("LC_TERMINAL").is_ok_and(|v| v.contains("iTerm"))
+}
+
+/// Parsuje odpowiedź iTerm2 `\x1b]1337;ReportCellSize=<h>;<w>[;<scale>]\x1b\\` (lub `\x07`)
+/// i przelicza punkty logiczne na fizyczne piksele (`width*scale`, `height*scale`),
+/// ponieważ `OSC 1337 width=Npx;height=Mpx` w iTerm2 używa pikseli fizycznych (Retina = 2×).
+fn parse_iterm2_cell_size(reply: &str) -> Option<(u16, u16)> {
+    let rest = reply.split("ReportCellSize=").nth(1)?;
+    let body = rest.split(['\x07', '\x1b']).next()?;
+    let mut parts = body.split(';');
+    let height: f64 = parts.next()?.trim().parse().ok()?;
+    let width: f64 = parts.next()?.trim().parse().ok()?;
+    let scale: f64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(1.0);
+    if !(width > 0.0 && height > 0.0 && scale > 0.0 && scale <= 8.0) {
+        return None;
+    }
+    let w_px = (width * scale).round().clamp(1.0, 256.0) as u16;
+    let h_px = (height * scale).round().clamp(1.0, 256.0) as u16;
+    Some((w_px, h_px))
+}
+
+/// Pyta iTerm2 o rzeczywisty rozmiar komórki w pikselach fizycznych (`ReportCellSize` + `DA1` jako znacznik końca).
+/// Wywoływane tylko po udanej sondzie `stdio` i poza `tmux`, żeby nigdy nie zawisnąć na nieodpowiadającym terminalu.
+fn query_iterm2_cell_size() -> Option<(u16, u16)> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return None;
+    }
+    enable_raw_mode().ok()?;
+    let result = (|| {
+        let mut out = io::stdout();
+        out.write_all(b"\x1b]1337;ReportCellSize\x07\x1b[c").ok()?;
+        out.flush().ok()?;
+        let mut stdin = io::stdin().lock();
+        let mut buf = Vec::with_capacity(128);
+        let mut byte = [0u8; 1];
+        let mut in_da1 = false;
+        while buf.len() < 256 {
+            if stdin.read(&mut byte).ok()? == 0 {
+                break;
+            }
+            buf.push(byte[0]);
+            if buf.ends_with(b"\x1b[?") {
+                in_da1 = true;
+            } else if in_da1 && byte[0] == b'c' {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
+        parse_iterm2_cell_size(&text)
+    })();
+    let _ = disable_raw_mode();
+    result
+}
+
 /// Zapytanie terminala o protokół i rozmiar komórki; bezpieczny zapas to półbloki (ADR-0003).
 fn build_picker(mode: ImageProtocol) -> Picker {
-    let mut picker = match Picker::from_query_stdio() {
-        Ok(p) => p,
+    let iterm2 = is_iterm2();
+    let prefer_iterm2 = mode == ImageProtocol::Auto && iterm2;
+    let mut options = QueryStdioOptions::default();
+    if prefer_iterm2 {
+        options.blacklist_protocols = vec![ProtocolType::Kitty, ProtocolType::Sixel];
+    }
+    let (mut picker, stdio_ok) = match Picker::from_query_stdio_with_options(options) {
+        Ok(p) => (p, true),
         Err(_) => {
             if mode == ImageProtocol::Auto || mode == ImageProtocol::Halfblocks {
                 return Picker::halfblocks();
             }
             #[allow(deprecated)]
-            Picker::from_fontsize(FontSize::new(10, 20))
+            (Picker::from_fontsize(FontSize::new(10, 20)), false)
         }
     };
     match mode {
@@ -622,6 +748,17 @@ fn build_picker(mode: ImageProtocol) -> Picker {
         ImageProtocol::Iterm2 => picker.set_protocol_type(ProtocolType::Iterm2),
         ImageProtocol::Sixel => picker.set_protocol_type(ProtocolType::Sixel),
         ImageProtocol::Halfblocks => picker.set_protocol_type(ProtocolType::Halfblocks),
+    }
+    if stdio_ok
+        && picker.protocol_type() == ProtocolType::Iterm2
+        && iterm2
+        && !picker.tmux_detected()
+        && let Some((w, h)) = query_iterm2_cell_size()
+    {
+        #[allow(deprecated)]
+        let mut scaled = Picker::from_fontsize(FontSize::new(w, h));
+        scaled.set_protocol_type(ProtocolType::Iterm2);
+        return scaled;
     }
     picker
 }
@@ -636,5 +773,31 @@ mod tests {
         assert_eq!(plan_auth(false, Some("u".into()), Some("p".into())), AuthPlan::RestLogin);
         assert_eq!(plan_auth(false, None, Some("p".into())), AuthPlan::AskPassword);
         assert_eq!(plan_auth(false, Some("u".into()), None), AuthPlan::AskPassword);
+    }
+
+    #[test]
+    fn rest_rejected_does_not_fallback_to_irc_login() {
+        let rejected = crate::net::test_support::FakeHttp::new(422, "application/json", b"{}");
+        assert!(rest_login_flow(&rejected, "u", "zle").is_err());
+
+        let outage = crate::net::test_support::FakeHttp::new(503, "text/plain", b"err");
+        assert!(matches!(rest_login_flow(&outage, "u", "ok"), Ok(Auth::Password { .. })));
+    }
+
+    #[test]
+    fn parses_iterm2_cell_size_with_retina_scale() {
+        assert_eq!(
+            parse_iterm2_cell_size("\x1b]1337;ReportCellSize=17.50;8.00;2.0\x1b\\\x1b[?62;4c"),
+            Some((16, 35))
+        );
+        assert_eq!(
+            parse_iterm2_cell_size("\x1b]1337;ReportCellSize=16.00;8.00;1.0\x07"),
+            Some((8, 16))
+        );
+        assert_eq!(
+            parse_iterm2_cell_size("\x1b]1337;ReportCellSize=16.00;8.00\x07"),
+            Some((8, 16))
+        );
+        assert_eq!(parse_iterm2_cell_size("\x1b[?62;4c"), None);
     }
 }

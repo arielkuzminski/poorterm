@@ -213,6 +213,9 @@ fn push_text_pieces(out: &mut Vec<Piece>, text: &str, style: Style) {
     flush(&mut word, out);
 }
 
+/// Jasny niebieski kolor linków o wysokim kontraście na ciemnym tle (zamiast ciemnego ANSI Blue).
+const LINK_COLOR: Color = Color::Rgb(110, 185, 255);
+
 /// Tekst wiadomości → kawałki (z emotkami, adresami i spoilerami).
 fn message_pieces(m: &Message, emotes: &EmoteSet, opts: &LayoutOpts, base: Style) -> Vec<Piece> {
     let mut out = Vec::new();
@@ -227,7 +230,7 @@ fn message_pieces(m: &Message, emotes: &EmoteSet, opts: &LayoutOpts, base: Style
                 }
             }
             Inline::Url { url, style } => {
-                let link = style_of(style, base).fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
+                let link = style_of(style, base).fg(LINK_COLOR).add_modifier(Modifier::UNDERLINED);
                 out.push(Piece::Word(url, link));
             }
             Inline::Emote { name, file } => {
@@ -372,6 +375,38 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// Minimalna postrzegana jasność (Rec.709, 0–255) gwarantująca czytelność nicka na ciemnym tle.
+const MIN_NICK_LUMA: f64 = 105.0;
+
+fn perceived_luma((r, g, b): (u8, u8, u8)) -> f64 {
+    0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+}
+
+/// Rozjaśnia zbyt ciemne kolory nicków (np. ciemna czerwień, czysty niebieski, czerń),
+/// zachowując odcień i nie zmieniając już jasnych kolorów.
+pub fn ensure_nick_contrast((r, g, b): (u8, u8, u8)) -> (u8, u8, u8) {
+    let luma = perceived_luma((r, g, b));
+    if luma >= MIN_NICK_LUMA {
+        return (r, g, b);
+    }
+    let max_ch = r.max(g).max(b);
+    let (mut rf, mut gf, mut bf) = (f64::from(r), f64::from(g), f64::from(b));
+    if max_ch > 0 && luma > 0.0 {
+        let scale = (MIN_NICK_LUMA / luma).min(255.0 / f64::from(max_ch));
+        rf = (rf * scale).min(255.0);
+        gf = (gf * scale).min(255.0);
+        bf = (bf * scale).min(255.0);
+    }
+    let scaled_luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+    if scaled_luma < MIN_NICK_LUMA {
+        let t = ((MIN_NICK_LUMA - scaled_luma) / (255.0 - scaled_luma)).clamp(0.0, 1.0);
+        rf += (255.0 - rf) * t;
+        gf += (255.0 - gf) * t;
+        bf += (255.0 - bf) * t;
+    }
+    (rf.round() as u8, gf.round() as u8, bf.round() as u8)
+}
+
 fn gray() -> Style {
     Style::default().fg(Color::DarkGray)
 }
@@ -464,7 +499,10 @@ pub fn layout_message(
             wrap.put_space(base);
         }
         let mut nick_style = match m.color {
-            Some((r, g, b)) => Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
+            Some(rgb) => {
+                let (r, g, b) = ensure_nick_contrast(rgb);
+                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD)
+            }
             None => Style::default().add_modifier(Modifier::BOLD),
         };
         if is_own {
@@ -840,6 +878,24 @@ mod tests {
         assert_eq!(cache.rebuilds(), 3);
         cache.rows(&tl, &set, &opts(41), "Wotan91");
         assert_eq!(cache.rebuilds(), 4);
+    }
+
+    #[test]
+    fn dark_nick_colors_are_brightened_for_contrast() {
+        for dark in [(0, 0, 0), (80, 0, 0), (0, 0, 255), (20, 20, 20), (60, 10, 80)] {
+            let fixed = ensure_nick_contrast(dark);
+            assert!(
+                perceived_luma(fixed) >= MIN_NICK_LUMA - 1.0,
+                "{dark:?} -> {fixed:?} (luma={})",
+                perceived_luma(fixed)
+            );
+        }
+        // Ciemna czerwień zachowuje czerwony odcień (R > G, B).
+        let red = ensure_nick_contrast((90, 0, 0));
+        assert!(red.0 > red.1 && red.0 > red.2, "{red:?}");
+        // Już jasne kolory pozostają bez zmian.
+        assert_eq!(ensure_nick_contrast((0, 255, 0)), (0, 255, 0));
+        assert_eq!(ensure_nick_contrast((255, 220, 80)), (255, 220, 80));
     }
 
     #[test]

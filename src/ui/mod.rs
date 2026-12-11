@@ -7,25 +7,33 @@ pub mod input;
 pub mod layout;
 pub mod preview;
 
+use std::time::Duration;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
     style::{Color, Style},
     widgets::Paragraph,
 };
-use ratatui_image::protocol::Protocol;
 
 use app::{App, Mode};
 use chat_view::ChatView;
 
-use crate::media::ImageStore;
+use crate::media::{AnimatedProtocol, ImageStore};
 
 /// Rysuje cały ekran. Ustawia też szerokość i wysokość widoku dla logiki przewijania.
-pub fn draw(frame: &mut Frame, app: &mut App, images: &mut ImageStore, preview: Option<&Protocol>) {
+pub fn draw(
+    frame: &mut Frame,
+    app: &mut App,
+    images: &mut ImageStore,
+    preview: Option<&AnimatedProtocol>,
+    anim_elapsed: Duration,
+) {
     let area = frame.area();
     if let Mode::Preview { key, .. } = app.mode.clone() {
         let title = format!("podgląd · {key}");
-        preview::render_preview(area, frame.buffer_mut(), preview, &title);
+        let proto = preview.map(|p| p.frame_at(anim_elapsed));
+        preview::render_preview(area, frame.buffer_mut(), proto, &title);
         return;
     }
 
@@ -46,7 +54,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, images: &mut ImageStore, preview: 
     };
     let scroll = app.scroll.clone();
     let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
-    ChatView { rows, scroll: &scroll, images, selected: selected.as_deref() }.render(chat, frame.buffer_mut());
+    ChatView { rows, scroll: &scroll, images, selected: selected.as_deref(), anim_elapsed }
+        .render(chat, frame.buffer_mut());
 
     frame.render_widget(
         Paragraph::new(app.status_line()).style(Style::default().bg(Color::DarkGray).fg(Color::White)),

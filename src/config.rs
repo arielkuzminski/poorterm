@@ -40,6 +40,7 @@ pub struct Config {
     pub irc_log: Option<PathBuf>,
     pub protocol: ImageProtocol,
     pub player: Option<Vec<String>>,
+    pub mouse: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -50,6 +51,7 @@ struct FileConfig {
     irc_log: Option<PathBuf>,
     protocol: Option<ImageProtocol>,
     player: Option<Vec<String>>,
+    mouse: Option<bool>,
 }
 
 /// Składa konfigurację. `config_file` to zawartość `config.toml` (albo `None`).
@@ -87,6 +89,7 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
         irc_log: file.irc_log,
         protocol: arg_protocol.or(file.protocol).unwrap_or_default(),
         player: file.player,
+        mouse: file.mouse.unwrap_or(false),
     })
 }
 
@@ -108,16 +111,18 @@ mod tests {
         assert!(c.user.is_none());
         assert_eq!(c.protocol, ImageProtocol::Auto);
         assert!(c.player.is_none());
+        assert!(!c.mouse);
     }
 
     #[test]
     fn config_arg_overrides_file() {
-        let file = "channel = \"#biedaczattv\"\nuser = \"Wotan91\"\nprotocol = \"sixel\"\nplayer = [\"mpv\", \"{url}\"]";
+        let file = "channel = \"#biedaczattv\"\nuser = \"Wotan91\"\nprotocol = \"sixel\"\nplayer = [\"mpv\", \"{url}\"]\nmouse = true";
         let c = load(&["#pancernik3".to_string(), "--protocol=kitty".to_string()], Some(file)).unwrap();
         assert_eq!(c.channel, "#pancernik3");
         assert_eq!(c.user.as_deref(), Some("Wotan91"));
         assert_eq!(c.protocol, ImageProtocol::Kitty);
         assert_eq!(c.player, Some(vec!["mpv".into(), "{url}".into()]));
+        assert!(c.mouse);
         let c = load(&[], Some(file)).unwrap();
         assert_eq!(c.channel, "#biedaczattv");
         assert_eq!(c.protocol, ImageProtocol::Sixel);

@@ -30,13 +30,14 @@ channel = "#pancernik"
 user = "TwojNick"
 protocol = "auto" # auto | kitty | iterm2 | sixel | halfblocks
 player = ["mpv", "{url}"] # opcjonalny zewnętrzny odtwarzacz (klawisz p)
+mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wymaga wtedy Shift/Option)
 # irc_log = "/sciezka/do/irc.log" # opcjonalny log IRC (maskuje hasła i tokeny, prawa 600)
 ```
 
 ## Skróty klawiszowe
 
 - **Wpisywanie:** `Enter` wyślij, `Tab`/`Shift+Tab` dopełnianie nicków i emotek, `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście.
-- **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D`, kółko myszy.
+- **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D` (oraz kółko myszy po włączeniu `mouse = true` w `config.toml`).
 - **Tryb wyboru wiadomości:** `↑` (przy pustym polu), `Alt+↑` lub `Ctrl+↑`:
   - `↑`/`↓` lub `k`/`j` — wybór wiadomości (z autoprzewijaniem)
   - `r` — odpowiedz na wiadomość

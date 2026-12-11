@@ -2,18 +2,17 @@
 
 use std::time::Duration;
 
-use ratatui_image::protocol::Protocol;
-
 use crate::{
     api::{ChannelInfo, HistoryItem},
+    media::AnimatedProtocol,
     poorchat::{decoder::ServerEvent, tags::EmoteDef},
 };
 
-/// Gotowy obrazek zakodowany w wątku roboczym `Pool` (nie blokuje pętli UI).
+/// Gotowy obrazek (lub animacja) zakodowany w wątku roboczym `Pool` (nie blokuje pętli UI).
 pub enum ImageReady {
-    Emote { file: String, proto: Result<Protocol, String> },
-    Thumb { key: String, result: Result<(Protocol, usize), String> },
-    Full { key: String, result: Result<Protocol, String> },
+    Emote { file: String, proto: Result<AnimatedProtocol, String> },
+    Thumb { key: String, result: Result<(AnimatedProtocol, usize), String> },
+    Full { key: String, result: Result<AnimatedProtocol, String> },
 }
 
 // Zdarzenia są krótkotrwałe (kolejka mpsc), więc różnica rozmiarów wariantów nie ma znaczenia.

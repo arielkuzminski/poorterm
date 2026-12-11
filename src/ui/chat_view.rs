@@ -1,6 +1,6 @@
 //! Widok listy wiadomości: przewijanie z kotwicą, rysowanie wierszy i brakujących obrazków.
 
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, time::Duration};
 
 use ratatui::{
     buffer::Buffer,
@@ -95,7 +95,7 @@ pub fn missing_images(
             match span {
                 RowSpan::Emote { file, .. } if !images.has_emote(file) => {
                     let key = format!("emote:{file}");
-                    if seen.insert(key.clone()) {
+                    if !images.is_failed(&key) && seen.insert(key.clone()) {
                         out.push((key, emote_url_for_height(file, cell_height)));
                     }
                 }
@@ -112,11 +112,51 @@ pub fn missing_images(
     out
 }
 
+/// Najkrótszy czas do następnej zmiany klatki wśród animacji widocznych w `range` (`None`, gdy brak animacji).
+pub fn next_anim_delay(
+    rows: &[VisualRow],
+    range: Range<usize>,
+    images: &ImageStore,
+    elapsed: Duration,
+) -> Option<Duration> {
+    let mut min_delay: Option<Duration> = None;
+    let mut consider = |d: Option<Duration>| {
+        if let Some(d) = d {
+            min_delay = Some(match min_delay {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        }
+    };
+    for idx in range.clone() {
+        for span in &rows[idx].spans {
+            match span {
+                RowSpan::Emote { file, .. } => {
+                    if let Some(anim) = images.emote(file) {
+                        consider(anim.next_change_in(elapsed));
+                    }
+                }
+                RowSpan::Block { key, rows: block_rows, row_in_block: 0, .. } => {
+                    let fully_visible = idx >= range.start && idx + usize::from(*block_rows) <= range.end;
+                    if fully_visible
+                        && let Some(anim) = images.peek_thumb(key)
+                    {
+                        consider(anim.next_change_in(elapsed));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    min_delay
+}
+
 pub struct ChatView<'a> {
     pub rows: &'a [VisualRow],
     pub scroll: &'a Scroll,
     pub images: &'a mut ImageStore,
     pub selected: Option<&'a str>,
+    pub anim_elapsed: Duration,
 }
 
 const MIN_WIDTH: u16 = 20;
@@ -186,7 +226,7 @@ impl ChatView<'_> {
                 }
                 let rect = Rect::new(area.x + x, y, 2, 1);
                 match self.images.emote(file) {
-                    Some(protocol) => Image::new(protocol).render(rect, buf),
+                    Some(anim) => Image::new(anim.frame_at(self.anim_elapsed)).render(rect, buf),
                     None => {
                         buf.set_stringn(rect.x, y, "··", 2, bg(Style::default().fg(Color::DarkGray)));
                     }
@@ -205,7 +245,7 @@ impl ChatView<'_> {
                     }
                     let rect = Rect::new(area.x + x, y, *cols, *rows);
                     match self.images.thumb(key) {
-                        Some(protocol) => Image::new(protocol).render(rect, buf),
+                        Some(anim) => Image::new(anim.frame_at(self.anim_elapsed)).render(rect, buf),
                         None => {
                             let label = if self.images.is_failed(key) { "[obraz niedostępny]" } else { "[obraz]" };
                             draw_placeholder(buf, rect, label);
@@ -287,10 +327,13 @@ mod tests {
         let mut r = rows(30);
         r[25].spans.push(RowSpan::Emote { x: 10, file: "Kappa.png".into(), name: "Kappa".into() });
         r[2].spans.push(RowSpan::Emote { x: 10, file: "Daleko.png".into(), name: "Daleko".into() });
-        let store = ImageStore::new(1024);
+        let mut store = ImageStore::new(1024);
         let missing = missing_images(&r, 20..30, &store, 20);
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].0, "emote:Kappa.png");
+        // Emotka oznaczona jako failed nie jest ponownie żądana przy kolejnych zdarzeniach.
+        store.failed("emote:Kappa.png");
+        assert!(missing_images(&r, 20..30, &store, 20).is_empty());
     }
 
     #[test]
@@ -309,8 +352,14 @@ mod tests {
         terminal
             .draw(|f| {
                 let scroll = Scroll::Bottom;
-                ChatView { rows: &r, scroll: &scroll, images: &mut store, selected: None }
-                    .render(f.area(), f.buffer_mut());
+                ChatView {
+                    rows: &r,
+                    scroll: &scroll,
+                    images: &mut store,
+                    selected: None,
+                    anim_elapsed: Duration::ZERO,
+                }
+                .render(f.area(), f.buffer_mut());
             })
             .unwrap();
         let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
@@ -325,8 +374,14 @@ mod tests {
         terminal
             .draw(|f| {
                 let scroll = Scroll::Bottom;
-                ChatView { rows: &r, scroll: &scroll, images: &mut store, selected: Some("m1") }
-                    .render(f.area(), f.buffer_mut());
+                ChatView {
+                    rows: &r,
+                    scroll: &scroll,
+                    images: &mut store,
+                    selected: Some("m1"),
+                    anim_elapsed: Duration::ZERO,
+                }
+                .render(f.area(), f.buffer_mut());
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -344,8 +399,14 @@ mod tests {
         terminal
             .draw(|f| {
                 let scroll = Scroll::Bottom;
-                ChatView { rows: &r, scroll: &scroll, images: &mut store, selected: None }
-                    .render(f.area(), f.buffer_mut());
+                ChatView {
+                    rows: &r,
+                    scroll: &scroll,
+                    images: &mut store,
+                    selected: None,
+                    anim_elapsed: Duration::ZERO,
+                }
+                .render(f.area(), f.buffer_mut());
             })
             .unwrap();
         let buf = terminal.backend().buffer();
