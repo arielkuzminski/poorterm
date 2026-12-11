@@ -335,7 +335,9 @@ fn event_loop(
         if app.on_tick(Instant::now()) {
             dirty = true;
         }
-        if had_events {
+        // Po wygaśnięciu backoffu błędu tymczasowego ponawiamy widoczne obrazki także na bezczynnym ekranie.
+        let backoff_expired = images.take_expired_failures(Instant::now());
+        if had_events || backoff_expired {
             request_visible_images(app, images, ctx);
         }
     }

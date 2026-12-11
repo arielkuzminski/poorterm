@@ -654,7 +654,8 @@ const MAX_TRANSIENT_FAILURES: u32 = 3;
 
 enum Failure {
     Permanent,
-    Transient { attempts: u32, until: Instant },
+    /// `notified`: czy wygaśnięcie backoffu zostało już zgłoszone pętli UI (`take_expired_failures`).
+    Transient { attempts: u32, until: Instant, notified: bool },
 }
 
 /// Pamięć obrazków: emotki i miniatury z LRU po bajtach (stempel ostatniego użycia, eksmisja
@@ -778,11 +779,16 @@ impl ImageStore {
     fn failed_transient_at(&mut self, key: &str, now: Instant) {
         let attempts = match self.failed.get(key) {
             Some(Failure::Permanent) => return,
+            // Równoległe błędy tego samego klucza w trakcie backoffu nie przyspieszają eskalacji:
+            // liczy się tylko błąd z próby podjętej po wygaśnięciu poprzedniego okna.
+            Some(Failure::Transient { until, .. }) if now < *until => return,
             Some(Failure::Transient { attempts, .. }) => attempts + 1,
             None => 1,
         };
         let failure = match TRANSIENT_BACKOFF.get(attempts as usize - 1) {
-            Some(delay) if attempts < MAX_TRANSIENT_FAILURES => Failure::Transient { attempts, until: now + *delay },
+            Some(delay) if attempts < MAX_TRANSIENT_FAILURES => {
+                Failure::Transient { attempts, until: now + *delay, notified: false }
+            }
             _ => Failure::Permanent,
         };
         self.failed.insert(key.to_string(), failure);
@@ -799,6 +805,23 @@ impl ImageStore {
             Some(Failure::Permanent) => true,
             Some(Failure::Transient { until, .. }) => now < *until,
         }
+    }
+
+    /// Czy od ostatniego wywołania wygasł jakiś backoff tymczasowego błędu (każde wygaśnięcie jest
+    /// zgłaszane raz). Pętla UI woła po tym `request_visible_images`, bo na bezczynnym ekranie
+    /// nic innego nie ponowiłoby obrazka.
+    pub fn take_expired_failures(&mut self, now: Instant) -> bool {
+        let mut any = false;
+        for failure in self.failed.values_mut() {
+            if let Failure::Transient { until, notified, .. } = failure
+                && !*notified
+                && now >= *until
+            {
+                *notified = true;
+                any = true;
+            }
+        }
+        any
     }
 
     /// Zapomina wszystkie błędy (trwałe i tymczasowe), np. przy ręcznym odświeżeniu.
@@ -1220,6 +1243,39 @@ mod tests {
         store.failed("p");
         store.failed_transient_at("p", t0);
         assert!(store.is_failed_at("p", t0 + Duration::from_secs(86_400)));
+    }
+
+    #[test]
+    fn parallel_transient_failures_do_not_escalate_during_backoff() {
+        let mut store = ImageStore::new(1024);
+        let t0 = Instant::now();
+        // Trzy równoległe błędy tego samego klucza w jednym oknie liczą się jako jeden.
+        for dt in [0, 1, 2, 3] {
+            store.failed_transient_at("k", t0 + Duration::from_secs(dt));
+        }
+        assert!(store.is_failed_at("k", t0 + Duration::from_secs(29)));
+        assert!(!store.is_failed_at("k", t0 + Duration::from_secs(31)), "nie jest trwały");
+        // Błąd po wygaśnięciu okna to dopiero drugi: backoff 2 min, jeszcze nie trwały.
+        let t1 = t0 + Duration::from_secs(40);
+        store.failed_transient_at("k", t1);
+        assert!(store.is_failed_at("k", t1 + Duration::from_secs(119)));
+        assert!(!store.is_failed_at("k", t1 + Duration::from_secs(121)));
+    }
+
+    #[test]
+    fn expired_backoff_is_reported_once() {
+        let mut store = ImageStore::new(1024);
+        let t0 = Instant::now();
+        assert!(!store.take_expired_failures(t0));
+        store.failed_transient_at("k", t0);
+        assert!(!store.take_expired_failures(t0 + Duration::from_secs(29)));
+        assert!(store.take_expired_failures(t0 + Duration::from_secs(31)));
+        assert!(!store.take_expired_failures(t0 + Duration::from_secs(32)), "zgłaszane raz");
+        store.failed_transient_at("k", t0 + Duration::from_secs(40));
+        assert!(store.take_expired_failures(t0 + Duration::from_secs(40 + 121)));
+        // Trwały błąd nigdy nie wygasa.
+        store.failed("p");
+        assert!(!store.take_expired_failures(t0 + Duration::from_secs(86_400)));
     }
 
     #[test]
