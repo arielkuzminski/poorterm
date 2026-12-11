@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::{
     api::{ChannelInfo, HistoryItem},
+    irc::session::Caps,
     media::AnimatedProtocol,
     poorchat::{decoder::ServerEvent, tags::EmoteDef},
 };
@@ -22,7 +23,16 @@ pub enum NetEvent {
     Connecting,
     Ready { nick: String },
     Server(ServerEvent),
+    /// Serwer jawnie odrzucił logowanie (tylko wtedy wolno skasować token).
     AuthFailed,
+    /// Cisza po logowaniu (5 s); token nie jest dowodnie zły.
+    AuthTimeout,
+    /// Serwer odmówił wejścia na kanał (komunikat gotowy do pokazania).
+    JoinFailed(String),
+    /// Uzgodnione capy (m.in. limity `multiline`); do `Channel::set_caps`.
+    CapsNegotiated(Caps),
+    /// Ostrzeżenie niekrytyczne (np. nie udało się otworzyć logu IRC).
+    Warning(String),
     Disconnected { reason: String, retry_in: Duration },
 }
 

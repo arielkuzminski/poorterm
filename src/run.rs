@@ -308,7 +308,10 @@ fn handle_action(
     irc: &IrcHandle,
 ) -> bool {
     match action {
-        Action::SendLine(line) => irc.send(line),
+        // TODO(faza2): wysyłać całą paczkę przez `IrcHandle::send_all` i pokazywać błąd w statusie.
+        Action::SendLine(line) => {
+            let _ = irc.send(line);
+        }
         Action::Quit => return true,
         Action::OpenUrl(url) => {
             if let Err(e) = opener::open(&url) {
@@ -391,6 +394,13 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             };
             ctx.quit_error = Some(msg);
         }
+        // TODO(faza2): właściwa obsługa nowych zdarzeń (komunikaty, kasowanie tokenu tylko przy AuthFailed).
+        NetEvent::AuthTimeout => {
+            ctx.quit_error = Some(String::from("brak odpowiedzi serwera po logowaniu (timeout) — token zachowany"));
+        }
+        NetEvent::JoinFailed(msg) => ctx.quit_error = Some(msg),
+        NetEvent::CapsNegotiated(caps) => app.channel.set_caps(&caps),
+        NetEvent::Warning(msg) => app.status = msg,
         NetEvent::Disconnected { reason, retry_in } => {
             app.channel.users.clear();
             app.connection = format!("rozłączono ({reason}), ponawiam za {}s", retry_in.as_secs());

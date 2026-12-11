@@ -1,6 +1,6 @@
 //! Dekoder: surowe linie IRC → zdarzenia Poorchata, z obsługą `BATCH multiline`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::{Duration, Instant}};
 
 use serde_json::Value;
 
@@ -58,14 +58,20 @@ struct OpenBatch {
     text: String,
     lines: usize,
     truncated: bool,
+    /// Kolejność otwarcia (do wyrzucania najstarszego) i moment otwarcia (do TTL).
+    seq: u64,
+    opened: Instant,
 }
 
 const MAX_OPEN_BATCHES: usize = 64;
+/// Niezamknięty batch starszy niż to jest wyrzucany (serwer mógł zerwać połączenie w trakcie).
+const BATCH_TTL: Duration = Duration::from_secs(60);
 const MAX_BATCH_BYTES: usize = 16 * 1024;
 
 #[derive(Default)]
 pub struct Decoder {
     batches: HashMap<String, OpenBatch>,
+    next_seq: u64,
 }
 
 impl Decoder {
@@ -75,8 +81,36 @@ impl Decoder {
 
     /// Przetwarza jedną linię i zwraca zdarzenia gotowe do dalszej obsługi.
     pub fn feed(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
+        self.feed_at(msg, Instant::now())
+    }
+
+    /// Jak `feed`, ale z jawnym czasem (testy TTL batchy).
+    pub fn feed_at(&mut self, msg: RawMessage, now: Instant) -> Vec<ServerEvent> {
+        let mut events = self.expire(now);
+        events.extend(self.dispatch(msg, now));
+        events
+    }
+
+    /// Wyrzuca batche starsze niż `BATCH_TTL`; to, co zdążyły zebrać, wychodzi jako wiadomość z oznaczeniem obcięcia.
+    fn expire(&mut self, now: Instant) -> Vec<ServerEvent> {
+        let stale: Vec<String> = self
+            .batches
+            .iter()
+            .filter(|(_, b)| now.saturating_duration_since(b.opened) >= BATCH_TTL)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut events = Vec::new();
+        for id in stale {
+            if let Some(batch) = self.batches.remove(&id) {
+                events.extend(abandoned(batch));
+            }
+        }
+        events
+    }
+
+    fn dispatch(&mut self, msg: RawMessage, now: Instant) -> Vec<ServerEvent> {
         match msg.command.as_str() {
-            "BATCH" => self.batch(msg),
+            "BATCH" => self.batch(msg, now),
             "PRIVMSG" | "NOTICE" => self.chat(msg),
             "EMBED" => one(embed_event(&msg)),
             "ATTACHMENT" => one(attachment_event(&msg)),
@@ -119,20 +153,29 @@ impl Decoder {
         }
     }
 
-    fn batch(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
+    fn batch(&mut self, msg: RawMessage, now: Instant) -> Vec<ServerEvent> {
         let Some(reference) = msg.params.first() else {
             return vec![ServerEvent::Other(msg)];
         };
         if let Some(id) = reference.strip_prefix('+') {
-            if msg.params.get(1).map(String::as_str) == Some("multiline")
-                && self.batches.len() < MAX_OPEN_BATCHES
-            {
+            let mut events = Vec::new();
+            if msg.params.get(1).map(String::as_str) == Some("multiline") {
+                // Limit: zamiast ignorować nowy batch, wyrzucamy najstarszy.
+                if self.batches.len() >= MAX_OPEN_BATCHES
+                    && !self.batches.contains_key(id)
+                    && let Some(oldest) = self.batches.iter().min_by_key(|(_, b)| b.seq).map(|(k, _)| k.clone())
+                    && let Some(batch) = self.batches.remove(&oldest)
+                {
+                    events.extend(abandoned(batch));
+                }
+                let seq = self.next_seq;
+                self.next_seq += 1;
                 self.batches.insert(
                     id.to_string(),
-                    OpenBatch { open: msg, text: String::new(), lines: 0, truncated: false },
+                    OpenBatch { open: msg, text: String::new(), lines: 0, truncated: false, seq, opened: now },
                 );
             }
-            return Vec::new();
+            return events;
         }
         if let Some(id) = reference.strip_prefix('-') {
             return match self.batches.remove(id) {
@@ -152,22 +195,23 @@ impl Decoder {
     fn chat(&mut self, msg: RawMessage) -> Vec<ServerEvent> {
         let is_notice = msg.command == "NOTICE";
         let text = msg.params.get(1).cloned().unwrap_or_default();
-        if let Some(batch_id) = msg.tag("batch") {
-            if let Some(batch) = self.batches.get_mut(batch_id) {
-                if !batch.truncated && batch.text.len() + text.len() <= MAX_BATCH_BYTES {
-                    if msg.tag("multiline-concat").is_some() {
-                        batch.text.push_str(&text);
-                    } else {
-                        if batch.lines > 0 {
-                            batch.text.push('\n');
-                        }
-                        batch.text.push_str(&text);
-                    }
-                    batch.lines += 1;
+        // Nieznany `batch=` (otwarcie wyrzucone, zamknięte albo innego typu) nie gubi linii:
+        // przechodzi niżej jako zwykła wiadomość.
+        if let Some(batch_id) = msg.tag("batch")
+            && let Some(batch) = self.batches.get_mut(batch_id)
+        {
+            if !batch.truncated && batch.text.len() + text.len() <= MAX_BATCH_BYTES {
+                if msg.tag("multiline-concat").is_some() {
+                    batch.text.push_str(&text);
                 } else {
-                    batch.truncated = true;
+                    if batch.lines > 0 {
+                        batch.text.push('\n');
+                    }
+                    batch.text.push_str(&text);
                 }
-                return Vec::new();
+                batch.lines += 1;
+            } else {
+                batch.truncated = true;
             }
             return Vec::new();
         }
@@ -187,6 +231,16 @@ impl Decoder {
         }
         one(ServerEvent::Other(msg))
     }
+}
+
+/// Porzucony batch (TTL albo wyparty limitem): zebrany tekst wychodzi jako wiadomość z oznaczeniem.
+fn abandoned(mut batch: OpenBatch) -> Option<ServerEvent> {
+    if batch.lines == 0 {
+        return None;
+    }
+    batch.text.push_str(" … [obcięto]");
+    let target = batch.open.params.get(2).cloned().unwrap_or_default();
+    Some(ServerEvent::Message(chat_line(&batch.open, target, batch.text, false)))
 }
 
 fn one(ev: ServerEvent) -> Vec<ServerEvent> {
@@ -396,5 +450,53 @@ mod tests {
         assert_eq!(events.len(), 1);
         let ServerEvent::Message(line) = &events[0] else { panic!("{events:?}") };
         assert!(line.text.ends_with(" … [obcięto]"), "brak znacznika obcięcia");
+    }
+
+    fn parsed(line: &str) -> RawMessage {
+        parse_line(line).unwrap()
+    }
+
+    #[test]
+    fn unclosed_batch_expires_after_ttl_and_frees_slot() {
+        let mut dec = Decoder::new();
+        let t0 = Instant::now();
+        dec.feed_at(parsed(":n!u@h BATCH +y multiline #k"), t0);
+        dec.feed_at(parsed("@batch=y :n!u@h PRIVMSG #k :zawieszona"), t0);
+        assert_eq!(dec.batches.len(), 1);
+        // Przed TTL nic nie wychodzi.
+        assert!(dec.feed_at(parsed(":n2!u@h PING x"), t0 + Duration::from_secs(59)).iter().all(|e| !matches!(e, ServerEvent::Message(_))));
+        assert_eq!(dec.batches.len(), 1);
+        // Po TTL batch znika, a zebrany tekst nie przepada po cichu.
+        let events = dec.feed_at(parsed(":n2!u@h PRIVMSG #k :dalej"), t0 + Duration::from_secs(61));
+        assert!(dec.batches.is_empty());
+        assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "zawieszona … [obcięto]"), "{events:?}");
+        assert!(matches!(&events[1], ServerEvent::Message(l) if l.text == "dalej"));
+    }
+
+    #[test]
+    fn open_batch_limit_evicts_oldest_instead_of_ignoring_new() {
+        let mut dec = Decoder::new();
+        let t0 = Instant::now();
+        for i in 0..MAX_OPEN_BATCHES {
+            dec.feed_at(parsed(&format!(":n!u@h BATCH +b{i} multiline #k")), t0 + Duration::from_millis(i as u64));
+        }
+        assert_eq!(dec.batches.len(), MAX_OPEN_BATCHES);
+        dec.feed_at(parsed(":n!u@h BATCH +nowy multiline #k"), t0 + Duration::from_secs(1));
+        assert_eq!(dec.batches.len(), MAX_OPEN_BATCHES);
+        assert!(dec.batches.contains_key("nowy"), "nowy batch nie może być ignorowany");
+        assert!(!dec.batches.contains_key("b0"), "najstarszy powinien zostać wyrzucony");
+        assert!(dec.batches.contains_key("b1"));
+        // Nowy batch działa do końca.
+        dec.feed_at(parsed("@batch=nowy :n!u@h PRIVMSG #k :tresc"), t0 + Duration::from_secs(1));
+        let events = dec.feed_at(parsed("BATCH -nowy"), t0 + Duration::from_secs(1));
+        assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "tresc"), "{events:?}");
+    }
+
+    #[test]
+    fn line_with_unknown_batch_is_not_lost() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &["@batch=nieznany :n!u@h PRIVMSG #k :widoczna"]);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "widoczna"), "{events:?}");
     }
 }
