@@ -66,6 +66,8 @@ cargo clippy --all-targets -- -D warnings
 | [Wizja](docs/vision.md) | problem, cele, nie-cele, ograniczenia |
 | [Architektura](docs/architecture.md) | szkic warstw klienta |
 | [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
+| [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |
+| [Tutorial](docs/tutorial.md) | obsługa klienta krok po kroku |
 | [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo |
 | [ADR](docs/adr/) | zapis decyzji architektonicznych |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
