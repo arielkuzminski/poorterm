@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     auth::API,
-    net::{Http, NetError, cache::DiskCache, get_with_etag},
+    net::{Http, NetError, cache::DiskCache, get_following, get_with_etag},
     poorchat::tags::{
         Attachment, EmoteDef, Embed, Gifter, ReplyMeta, Rgb, Subscription, parse_attachment_value,
         parse_color, parse_embed_value, parse_gifter, parse_subscription,
@@ -56,7 +56,8 @@ fn get_json(http: &dyn Http, url: &str, token: Option<&str>) -> Result<Value, Ne
     if let Some(t) = token {
         headers.push(("Authorization", t));
     }
-    let resp = http.get(url, &headers)?;
+    // Bez tokenu podążamy za redirectami (np. dodany końcowy `/`); z tokenem `get_following` ich nie podąża.
+    let resp = get_following(http, url, &headers)?;
     if !(200..=299).contains(&resp.status) {
         return Err(NetError::Status(resp.status));
     }
@@ -183,6 +184,54 @@ mod tests {
     use super::*;
     use crate::net::test_support::FakeHttp;
     use std::sync::Mutex;
+
+    /// Atrapa z kolejką odpowiedzi; zapamiętuje odwiedzone adresy.
+    struct SeqHttp {
+        responses: Mutex<Vec<crate::net::HttpResponse>>,
+        urls: Mutex<Vec<String>>,
+    }
+    impl Http for SeqHttp {
+        fn get(&self, url: &str, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+            self.urls.lock().unwrap().push(url.to_string());
+            let mut q = self.responses.lock().unwrap();
+            if q.is_empty() { Err(NetError::Transport("kolejka pusta".into())) } else { Ok(q.remove(0)) }
+        }
+        fn post_json(
+            &self,
+            _: &str,
+            _: &Value,
+            _: &[(&str, &str)],
+        ) -> Result<crate::net::HttpResponse, NetError> {
+            unreachable!()
+        }
+    }
+    fn seq(responses: Vec<crate::net::HttpResponse>) -> SeqHttp {
+        SeqHttp { responses: Mutex::new(responses), urls: Mutex::new(Vec::new()) }
+    }
+    fn redirect_to(location: &str) -> crate::net::HttpResponse {
+        crate::net::HttpResponse { status: 301, headers: vec![("Location".into(), location.into())], body: vec![] }
+    }
+    fn json_ok(body: &str) -> crate::net::HttpResponse {
+        crate::net::HttpResponse { status: 200, headers: vec![], body: body.as_bytes().to_vec() }
+    }
+
+    #[test]
+    fn get_json_without_token_follows_redirect_to_allowed_host_only() {
+        let http = seq(vec![redirect_to("/api/channels/?name=x"), json_ok(r#"[{"id":7}]"#)]);
+        assert_eq!(channel_info(&http, "#x").unwrap().id, 7);
+        assert_eq!(http.urls.lock().unwrap()[1], "https://poorchat.net/api/channels/?name=x");
+        let evil = seq(vec![redirect_to("https://evil.com/x"), json_ok("[]")]);
+        assert!(matches!(channel_info(&evil, "#x"), Err(NetError::NotAllowed)));
+        assert_eq!(evil.urls.lock().unwrap().len(), 1, "zły cel nie może zostać odpytany");
+    }
+
+    #[test]
+    fn get_json_with_token_never_follows_redirects() {
+        let http = seq(vec![redirect_to("https://poorchat.net/api/inny"), json_ok("[]")]);
+        let r = get_json(&http, "https://poorchat.net/api/x", Some("tok"));
+        assert!(matches!(r, Err(NetError::Status(301))), "{r:?}");
+        assert_eq!(http.urls.lock().unwrap().len(), 1);
+    }
 
     const HISTORY: &str = r##"[
       {"id":"m1","type":"PRIVMSG","message":"hej","user":{"id":5,"name":"nick1"},"user_id":5,

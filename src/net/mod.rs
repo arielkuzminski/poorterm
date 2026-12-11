@@ -179,8 +179,9 @@ fn redirect_target(current: &str, location: &str) -> Result<String, NetError> {
     if host_allowed(&target) { Ok(target) } else { Err(NetError::NotAllowed) }
 }
 
-/// GET z ręcznym podążaniem za redirectami (max `MAX_REDIRECTS`). Żądania z `Authorization` nie podążają wcale.
-fn get_following(http: &dyn Http, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+/// GET z ręcznym podążaniem za redirectami (max `MAX_REDIRECTS`, każdy cel przechodzi `host_allowed`).
+/// Żądania z `Authorization` nie podążają wcale (token nie może trafić pod inny adres).
+pub(crate) fn get_following(http: &dyn Http, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let resp = http.get(&current, headers)?;
