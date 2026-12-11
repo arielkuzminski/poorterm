@@ -36,5 +36,5 @@ Wtedy można napisać ADR i dopiero potem kod.
 — (brak, bo nie wykonano metody badania)
 
 ## Wpływ na ADR
-Planowany ADR-0007 „Powiadomienia dźwiękowe” (numer do potwierdzenia). Musi wskazać sposób sygnału (BEL albo plik) i zachowanie przy fokusie.
+Planowany ADR-0010 „Powiadomienia dźwiękowe” (numery 0007–0009 zajęte: macOS/Linux, animacje, cache i limity). Musi wskazać sposób sygnału (BEL albo plik) i zachowanie przy fokusie.
 Bez zaakceptowanego ADR-u nie ma kodu (`CLAUDE.md`).

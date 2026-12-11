@@ -70,3 +70,12 @@ ADR-0002: Rust + `ratatui` + `ratatui-image`. ADR-0003: Sixel z automatycznym wy
 
 ## Wpływ na ADR
 ADR-0002 i ADR-0003.
+
+## Wsparcie macOS i Linuksa — szczegóły implementacji (ADR-0007)
+Szczegóły wyniesione z [ADR-0007](../adr/0007-cross-platform-macos-linux.md); stan kodu z 2026-12-11. Zweryfikowane na żywo tylko w iTerm2 i Terminal.app.
+- **`src/opener.rs`:** `open` (macOS), `xdg-open` z zapasem `$BROWSER` (Linux), `rundll32.exe` / `explorer.exe` (Windows i WSL, wykrywany przez `WSL_INTEROP` / `WSL_DISTRO_NAME` / `/proc/sys/kernel/osrelease`); zawsze `Stdio::null()` (przeglądarki i `xdg-open` potrafią wypisywać ostrzeżenia GTK/Mesa, które psują ekran TUI) i `child.wait()` w wątku (bez zombie).
+- **Wykrywanie protokołu (`build_picker`):** `Picker::from_query_stdio_with_options` (Kitty, iTerm2, Sixel, półbloki). Dla `iTerm.app` sonda Kitty/Sixel jest pomijana i wybierany jest natywny protokół `Iterm2`. Poza `tmux`, po udanej sondzie TTY, skala Retina jest pobierana przez `OSC 1337;ReportCellSize`, bo `CSI 16 t` zwraca punkty logiczne, a `OSC 1337 width=Npx` wymaga pikseli fizycznych. Bezpieczny fallback: `Picker::halfblocks()` z emotkami jako tekst.
+- **HiDPI:** `emote_canvas()` / `emote_url_for_height()` liczą wysokość płótna z `font.1 - 2` bez górnego limitu 18 px; dla komórek > 28 px pobierany jest wariant `/2x` (56 px).
+- **Mysz:** `EnableMouseCapture` blokuje zwykłe zaznaczanie tekstu (wymaga `Shift`/`Option`), a `ratatui::restore()` nie wysyła `DisableMouseCapture`, więc czyszczenie jest w panic hooku.
+- **macOS:** `Ctrl+↑` przejmuje Mission Control (stąd `Alt+↑`); MacBooki nie mają `PageUp`/`PageDown`/`Home`/`End` (stąd `Ctrl+U`/`Ctrl+D`, `Ctrl+A`/`Ctrl+E`).
+- **Niezbadane:** Ghostty, Kitty, WezTerm, foot oraz `tmux` z `allow-passthrough on`.

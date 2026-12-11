@@ -1,7 +1,8 @@
 # ADR-0008: Odtwarzanie animacji (GIF, APNG, WebP)
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-11)
 - **Data:** 2026-12-11
+- **Aktualizacja:** 2026-12-11 (decyzja zaakceptowana przez właściciela repo)
 - **Powiązany research:** [03 — emotki](../research/03-emotes.md), [04 — obrazki i załączniki](../research/04-images-and-attachments.md), [08 — grafika w terminalu](../research/08-terminal-graphics.md), [ADR-0006](0006-emote-asset-source.md)
 
 ## Kontekst
@@ -33,7 +34,7 @@ Ograniczenia:
 - Działanie na wszystkich obsługiwanych protokołach (`Kitty`, `Iterm2`, `Sixel`, `Halfblocks`) bez dodatkowych crate'ów.
 
 ## Decyzja
-*(Proponowana — czeka na akceptację opiekuna projektu)*: **opcja 3** — strumieniowe kodowanie do `AnimatedProtocol` w puli wątków `Pool` z limitem 48 klatek, koalescencją klatek `< 50 ms` (maks. ~20 FPS), budżetami pamięci (`512 KiB` / emotka, `4 MiB` / miniatura, LRU `16 MiB`) oraz przerysowywaniem wyzwalanym wyłącznie przez widoczne animacje.
+**Decyzja (zaakceptowana przez właściciela repo 2026-12-11):** opcja 3 — strumieniowe kodowanie do `AnimatedProtocol` w puli wątków `Pool` z limitem 48 klatek, koalescencją klatek `< 50 ms` (maks. ~20 FPS), budżetami pamięci (`512 KiB` / emotka, `4 MiB` / miniatura, LRU `16 MiB`) oraz przerysowywaniem wyzwalanym wyłącznie przez widoczne animacje.
 
 ## Konsekwencje
 - Zamyka wymaganie M4 z [ADR-0006](0006-emote-asset-source.md) (budżet pamięci i częstotliwość odświeżania dla APNG) oraz rozszerza je spójnie na GIF i animowany WebP.
@@ -41,3 +42,5 @@ Ograniczenia:
 - W protokole `Iterm2` (OSC 1337) animowane GIF-y (po weryfikacji pierwszej klatki, do `256 KiB` dla emotek i `2 MiB` dla miniatur/podglądu) są przesyłane bezpośrednio, a większe GIF-y oraz animowane APNG/WebP są raz konwertowane i skalowane w `Pool` do zapętlonego GIF-a wysyłanego jako pojedynczy obiekt `Protocol::ITerm2` — iTerm2 odtwarza animację natywnie w GPU bez okresowego czyszczenia klatek (`clear_area`) i bez migotania białym placeholderem dekodera.
 - W protokołach `Kitty`, `Sixel` i `Halfblocks` odtwarzanie odbywa się klatka po klatce z atomowym odświeżaniem ekranu (`BeginSynchronizedUpdate` / `EndSynchronizedUpdate`, DEC Mode 2026), a dekodowanie, skalowanie i kodowanie klatek jest wykonane raz z góry w wątku `Pool`.
 - Do obserwacji w dłuższym użyciu na żywo: zużycie RAM (`VmHWM` / RSS) po godzinie na `#pancernik` z pełnym zestawem animowanych emotek i kilkoma GIF-ami w LRU.
+- **Zakres weryfikacji (akceptacja nie oznacza gwarancji):** odtwarzanie sprawdzone na żywo w **iTerm2** (natywny animowany GIF) i **Terminal.app** (półbloki, emotki jako tekst). **Niezweryfikowane:** Ghostty, Kitty, WezTerm, foot i tmux — ścieżka klatka po klatce (Kitty, Sixel) działa tam tylko według analizy kodu.
+- Limity zasobów dekodera animacji i polityka cache są opisane w [ADR-0009](0009-cache-and-resource-limits.md) (*Proposed*); podane tu liczby są docelowe i mogą zostać doprecyzowane przez implementację.

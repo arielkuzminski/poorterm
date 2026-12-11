@@ -1,5 +1,7 @@
 # poorterm — tutorial
 
+> **Uwaga o zakresie weryfikacji:** tekst powstał z analizy kodu (`src/`) i dokumentów w `docs/`. Na żywo sprawdzono (macOS, 2026-12-11) tylko **iTerm2** i **Terminal.app**: wyświetlanie emotek i miniatur, animacje i fallback półbloków. Wszystko inne — w tym Ghostty, Kitty, WezTerm, foot, tmux, Windows Terminal/WSL2 w obecnej wersji, ankiety i opisy skrótów — pochodzi z analizy kodu i nie było przechodzone na prawdziwym czacie. Przed rozesłaniem trzeba przejść tutorial na `#pancernik3`.
+
 poorterm to lekki klient terminalowy dla Poorchata (macOS, Linux, WSL2/Windows). Czytasz i piszesz na kanale bez przeglądarki: emotki i miniatury obrazków widać w terminalu, odpowiedzi mają cytat, a wzmianki i własne wiadomości są wyraźnie wyróżnione.
 
 ## 1. Co działa obecnie
@@ -19,8 +21,9 @@ Działa:
 Nie działa jeszcze (zaplanowane na M4/M5):
 
 - powiadomienia dźwiękowe przy wzmiance/odpowiedzi (czeka na research 10 i osobny ADR),
-- ankiety (głosowanie), przypięte wiadomości, oceny, moderacja i wiele kanałów naraz (M5),
-- wysyłanie załączników.
+- ankiety (głosowanie i tworzenie), przypięte wiadomości, oceny, moderacja i wiele kanałów naraz (M5),
+- wysyłanie załączników,
+- odtwarzacz filmów w terminalu (filmy otwierasz w zewnętrznym odtwarzaczu lub przeglądarce).
 
 ## 2. Uruchamianie
 
@@ -114,8 +117,10 @@ Wejście: `↑` (przy pustym polu), `Alt+↑` (szczególnie na macOS, gdzie `Ctr
 | `Esc` | wychodzi z trybu wyboru |
 
 Ograniczenia odpowiedzi:
-- Odpowiedzieć można tylko na wiadomość potwierdzoną przez serwer (`msgid`).
-- Cytat pokazuje jeden poziom (bezpośredni oryginał).
+- Odpowiedzieć można tylko na wiadomość potwierdzoną przez serwer (`msgid`). Świeżo wysłana wiadomość może jeszcze nie mieć identyfikatora — wtedy zobaczysz „tej wiadomości nie można jeszcze przypisać do odpowiedzi”; spróbuj za chwilę.
+- Cytat pokazuje jeden poziom (bezpośredni oryginał); odpowiedź na odpowiedź pokazuje tylko bezpośredni oryginał.
+- Klient IRC bez obsługi znacznika odpowiedzi (np. `irssi`) cytatu nie pokaże — widzi zwykłą wiadomość.
+- Zamiast cytatu możesz po prostu zacząć od nicka: wpisz kilka liter i `Tab`.
 
 ## 8. Podgląd obrazka
 
@@ -130,7 +135,7 @@ Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem. Zmiana r
 ## 9. Linki i prywatność obrazków
 
 - **Otwieranie linków (`o`, `p`, `1–9`):** akceptuje każdy poprawny adres `http://` lub `https://` bez spacji i znaków sterujących. Na macOS używa `open`, na natywnym Linuksie `xdg-open` (zapasowo `$BROWSER`), a na Windows/WSL `rundll32.exe`/`explorer.exe`. Wyjście procesu przeglądarki jest wyciszone, żeby nie psuć ekranu TUI.
-- **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki).
+- **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki). Zasada czeka na akceptację w [ADR-0009](adr/0009-cache-and-resource-limits.md); obrazki z innych hostów otwierasz ręcznie linkiem.
 
 ## 10. Pasek stanu
 
