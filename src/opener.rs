@@ -1,21 +1,40 @@
 //! Otwieranie linków w domyślnej przeglądarce (macOS, Linux, WSL, Windows) lub odtwarzaczu (ADR-0004).
+//!
+//! Uwaga: `config.player` (np. mpv z `ytdl_hook`) dostaje dowolny adres `http(s)` z czatu, więc
+//! odtwarzacz sam pobiera i interpretuje treść z niezaufanego URL-a. Wskazuj tylko odtwarzacze,
+//! którym ufasz w tej roli. Procesy potomne nie dziedziczą `POORTERM_USER` ani `POORTERM_PASSWORD`.
 
 use std::{
     io,
     process::{Command, Stdio},
 };
 
-/// Akceptuje tylko `http(s)://` bez spacji i znaków sterujących.
+/// Zmienne środowiska z danymi logowania, których nie przekazujemy procesom potomnym.
+const SECRET_ENV_VARS: [&str; 2] = ["POORTERM_PASSWORD", "POORTERM_USER"];
+
+/// Akceptuje tylko `http(s)://` bez spacji, znaków sterujących i znaków specjalnych
+/// wiersza poleceń (`"`, `\`, `^`, `<`, `>`, `|`, `` ` ``), które rundll32/WSL mogłyby zinterpretować.
 pub fn validate_url(u: &str) -> Option<&str> {
     let ok_scheme = u.starts_with("https://") || u.starts_with("http://");
-    let clean = u.chars().all(|c| !c.is_control() && !c.is_whitespace());
+    let clean = u
+        .chars()
+        .all(|c| !c.is_control() && !c.is_whitespace() && !matches!(c, '"' | '\\' | '^' | '<' | '>' | '|' | '`'));
     if ok_scheme && clean && u.len() > 8 { Some(u) } else { None }
+}
+
+/// Buduje polecenie z usuniętymi sekretami ze środowiska potomka.
+fn build_command(program: &str, args: &[&str]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    for var in SECRET_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd
 }
 
 /// Uruchamia proces w tle z wyciszonym stdin/stdout/stderr i zbiera status w wątku (bez zombie na Unixie).
 fn spawn_detached(program: &str, args: &[&str]) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut child = build_command(program, args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -125,6 +144,24 @@ mod tests {
         assert!(validate_url("https://x\u{1b}[31m").is_none());
         assert!(validate_url("https://youtu.be/abc").is_some());
         assert!(validate_url("http://poorchat.net/x").is_some());
+    }
+
+    #[test]
+    fn validate_url_rejects_command_line_metacharacters() {
+        for bad in ["\"", "\\", "^", "<", ">", "|", "`"] {
+            let url = format!("https://a.pl/x{bad}y");
+            assert!(validate_url(&url).is_none(), "{url}");
+        }
+        assert!(validate_url("https://a.pl/x?q=1&r=a%20b#frag=2").is_some());
+    }
+
+    #[test]
+    fn spawned_command_removes_secret_env() {
+        let cmd = build_command("prog", &["a"]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        for var in ["POORTERM_PASSWORD", "POORTERM_USER"] {
+            assert!(envs.iter().any(|(k, v)| *k == var && v.is_none()), "{var} nie jest usuwana");
+        }
     }
 
     #[test]

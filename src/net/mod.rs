@@ -74,6 +74,8 @@ impl UreqHttp {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
+            // Redirecty obsługujemy ręcznie (`get_following`), żeby każdy cel przeszedł `host_allowed`.
+            .max_redirects(0)
             .user_agent(concat!("poorterm/", env!("CARGO_PKG_VERSION")))
             .build();
         Self { agent: config.into() }
@@ -145,6 +147,39 @@ pub fn host_allowed(url: &str) -> bool {
     host == "poorchat.net" || host.ends_with(".poorchat.net")
 }
 
+/// Maksymalna liczba ręcznie podążanych redirectów.
+const MAX_REDIRECTS: usize = 3;
+
+/// Wylicza cel redirectu: adres bezwzględny `https://` albo ścieżka od `/` na tym samym hoście.
+/// Każdy cel musi przejść `host_allowed`; inny schemat, host spoza listy i adresy IP są odrzucane.
+fn redirect_target(current: &str, location: &str) -> Result<String, NetError> {
+    let target = if location.starts_with('/') && !location.starts_with("//") {
+        let rest = current.strip_prefix("https://").ok_or(NetError::NotAllowed)?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        format!("https://{authority}{location}")
+    } else {
+        location.to_string()
+    };
+    if host_allowed(&target) { Ok(target) } else { Err(NetError::NotAllowed) }
+}
+
+/// GET z ręcznym podążaniem za redirectami (max `MAX_REDIRECTS`). Żądania z `Authorization` nie podążają wcale.
+fn get_following(http: &dyn Http, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        let resp = http.get(&current, headers)?;
+        if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(resp);
+        }
+        if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+            return Err(NetError::Status(resp.status));
+        }
+        let location = resp.header("location").ok_or(NetError::Status(resp.status))?;
+        current = redirect_target(&current, location)?;
+    }
+    Err(NetError::Transport(String::from("zbyt wiele przekierowań")))
+}
+
 /// Pobiera zasób z cache i ETag; `check` waliduje świeżą odpowiedź przed zapisem.
 fn fetch_cached(
     http: &dyn Http,
@@ -157,7 +192,7 @@ fn fetch_cached(
     if let Some((_, Some(etag))) = &cached {
         headers.push(("If-None-Match", etag.as_str()));
     }
-    let resp = http.get(url, &headers)?;
+    let resp = get_following(http, url, &headers)?;
     match resp.status {
         304 => cached.map(|(body, _)| body).ok_or(NetError::Status(304)),
         200..=299 => {
@@ -251,6 +286,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use test_support::FakeHttp;
 
     #[test]
@@ -331,5 +367,98 @@ mod tests {
             Err(NetError::BadContent(_))
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Atrapa z kolejką odpowiedzi (redirecty); zapamiętuje odwiedzone adresy.
+    struct SeqHttp {
+        responses: Mutex<Vec<HttpResponse>>,
+        urls: Mutex<Vec<String>>,
+    }
+
+    impl SeqHttp {
+        fn new(responses: Vec<HttpResponse>) -> Self {
+            Self { responses: Mutex::new(responses), urls: Mutex::new(Vec::new()) }
+        }
+    }
+
+    impl Http for SeqHttp {
+        fn get(&self, url: &str, _: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+            self.urls.lock().unwrap().push(url.to_string());
+            let mut q = self.responses.lock().unwrap();
+            if q.is_empty() { Err(NetError::Transport("kolejka pusta".into())) } else { Ok(q.remove(0)) }
+        }
+        fn post_json(&self, _: &str, _: &serde_json::Value, _: &[(&str, &str)]) -> Result<HttpResponse, NetError> {
+            unreachable!()
+        }
+    }
+
+    fn redirect(location: &str) -> HttpResponse {
+        HttpResponse { status: 302, headers: vec![("Location".into(), location.into())], body: vec![] }
+    }
+
+    fn png_ok() -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "image/png".into())],
+            body: b"\x89PNG\r\n\x1a\n".to_vec(),
+        }
+    }
+
+    fn temp_cache(name: &str) -> (DiskCache, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("poorterm-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (DiskCache::new(dir.clone()), dir)
+    }
+
+    #[test]
+    fn redirect_to_allowed_host_is_followed() {
+        let (cache, dir) = temp_cache("redir-ok");
+        let http = SeqHttp::new(vec![redirect("https://cdn.poorchat.net/b.png"), png_ok()]);
+        assert!(fetch_image(&http, &cache, "https://cdn.poorchat.net/a.png").is_ok());
+        assert_eq!(http.urls.lock().unwrap().len(), 2);
+        let rel = SeqHttp::new(vec![redirect("/b.png"), png_ok()]);
+        assert!(fetch_image(&rel, &cache, "https://cdn.poorchat.net/a2.png").is_ok());
+        assert_eq!(rel.urls.lock().unwrap()[1], "https://cdn.poorchat.net/b.png");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn redirect_to_bad_target_is_rejected() {
+        let (cache, dir) = temp_cache("redir-bad");
+        for (i, loc) in [
+            "https://evil.com/x.png",
+            "http://cdn.poorchat.net/x.png",
+            "https://127.0.0.1/x.png",
+            "//evil.com/x.png",
+            "ftp://cdn.poorchat.net/x",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let http = SeqHttp::new(vec![redirect(loc), png_ok()]);
+            let r = fetch_image(&http, &cache, &format!("https://cdn.poorchat.net/r{i}.png"));
+            assert!(matches!(r, Err(NetError::NotAllowed)), "{loc}: {r:?}");
+            assert_eq!(http.urls.lock().unwrap().len(), 1, "nie wolno odpytać złego celu: {loc}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn redirect_loop_is_limited() {
+        let (cache, dir) = temp_cache("redir-loop");
+        let many = (0..10).map(|_| redirect("https://cdn.poorchat.net/loop.png")).collect();
+        let http = SeqHttp::new(many);
+        let r = fetch_image(&http, &cache, "https://cdn.poorchat.net/loop.png");
+        assert!(matches!(r, Err(NetError::Transport(_))), "{r:?}");
+        assert_eq!(http.urls.lock().unwrap().len(), MAX_REDIRECTS + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn authorization_request_never_follows_redirect() {
+        let http = SeqHttp::new(vec![redirect("https://cdn.poorchat.net/x"), png_ok()]);
+        let r = get_following(&http, "https://poorchat.net/api/x", &[("Authorization", "t")]);
+        assert!(matches!(r.err(), Some(NetError::Status(302))));
+        assert_eq!(http.urls.lock().unwrap().len(), 1);
     }
 }
