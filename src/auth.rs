@@ -118,10 +118,17 @@ pub enum LoginOutcome {
     Token(SecretString),
     NeedsEmailCode { email: String },
     Rejected,
+    /// 429: za dużo prób; `retry_after` w sekundach z nagłówka `Retry-After` (jeśli jest).
+    RateLimited { retry_after: Option<u64> },
 }
 
 pub fn token_path() -> PathBuf {
     paths::state_dir().join("token")
+}
+
+/// Nagłówek `Retry-After` w sekundach (formę z datą pomijamy).
+fn retry_after_secs(resp: &crate::net::HttpResponse) -> Option<u64> {
+    resp.header("retry-after")?.trim().parse().ok()
 }
 
 /// `POST /api/auth/login {name, password}`: 200 → token, 402 → kod z e-maila, reszta → odrzucone.
@@ -137,6 +144,7 @@ pub fn rest_login(http: &dyn Http, user: &str, password: &str) -> Result<LoginOu
         402 => Ok(LoginOutcome::NeedsEmailCode {
             email: data.get("email").and_then(|e| e.as_str()).unwrap_or("").to_string(),
         }),
+        429 => Ok(LoginOutcome::RateLimited { retry_after: retry_after_secs(&resp) }),
         400..=499 => Ok(LoginOutcome::Rejected),
         s => Err(NetError::Status(s)),
     }
@@ -151,6 +159,7 @@ pub fn verify_email(http: &dyn Http, email: &str, code: &str) -> Result<LoginOut
     match (resp.status, data.get("token").and_then(|t| t.as_str())) {
         (200..=299, Some(token)) => Ok(LoginOutcome::Token(SecretString::from(token.to_string()))),
         (200..=299, None) => Ok(LoginOutcome::Rejected),
+        (429, _) => Ok(LoginOutcome::RateLimited { retry_after: retry_after_secs(&resp) }),
         (400..=499, _) => Ok(LoginOutcome::Rejected),
         (s, _) => Err(NetError::Status(s)),
     }
@@ -267,6 +276,15 @@ mod tests {
     fn rest_login_422_rejected() {
         let http = FakeHttp::new(422, "application/json", br#"{"errors":{"password":["x"]}}"#);
         assert!(matches!(rest_login(&http, "u", "p").unwrap(), LoginOutcome::Rejected));
+    }
+
+    #[test]
+    fn rest_login_429_is_rate_limited_not_rejected() {
+        let http = FakeHttp::new(429, "application/json", b"{}");
+        assert!(matches!(
+            rest_login(&http, "u", "p").unwrap(),
+            LoginOutcome::RateLimited { retry_after: None }
+        ));
     }
 
     #[test]

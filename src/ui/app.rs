@@ -302,13 +302,16 @@ impl App {
             },
             None => None,
         };
-        match self.channel.compose(&text, reply_id.as_deref(), now) {
-            Some(lines) => {
+        match self.channel.compose_ex(&text, reply_id.as_deref(), now) {
+            Some(composed) => {
                 self.editor.take();
                 self.reply_to = None;
                 self.scroll = Scroll::Bottom;
                 self.new_since_scroll = 0;
-                lines.into_iter().map(Action::SendLine).collect()
+                if composed.truncated {
+                    self.status = String::from("wiadomość za długa — została obcięta");
+                }
+                composed.lines.into_iter().map(Action::SendLine).collect()
             }
             None => {
                 self.status = String::from("za szybko — poczekaj chwilę");

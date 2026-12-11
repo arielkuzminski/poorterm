@@ -2,16 +2,20 @@
 
 use std::{
     collections::HashSet,
-    io::{self, IsTerminal, Read, Write},
+    io::{self, Write},
+    panic::AssertUnwindSafe,
     sync::{Arc, mpsc},
-    thread,
+    thread::{self, ThreadId},
     time::{Duration, Instant},
 };
 
 use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind},
+    event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+        MouseEventKind,
+    },
     execute,
-    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, disable_raw_mode, enable_raw_mode},
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use ratatui_image::{
     FontSize,
@@ -23,17 +27,17 @@ use crate::{
     api,
     auth::{self, LoginOutcome, SecretError},
     config::{self, Config, ImageProtocol},
-    event::{AppEvent, DataEvent, ImageReady, NetEvent},
+    event::{AppEvent, DataEvent, ImageError, ImageReady, NetEvent},
     irc::{
-        conn::{self, IrcHandle},
-        session::Auth,
+        conn::{self, IrcHandle, SendError},
+        session::{Auth, Caps},
     },
     media::{self, AnimatedProtocol, EncodeTarget, ImageStore},
     model::{Channel, Message},
     net::{
         Http, UreqHttp,
         cache::{DEFAULT_CACHE_LIMIT, DiskCache},
-        fetch_image,
+        NetError, fetch_image,
         pool::{Pool, Priority},
     },
     opener, paths,
@@ -79,6 +83,8 @@ enum JobKind {
 
 /// Uruchamia całego klienta. `args`: argumenty wiersza poleceń (bez nazwy programu).
 pub fn run(args: Vec<String>) -> Result<(), String> {
+    // Wątek główny zapisujemy przed `ratatui::init()`: tylko on może przywracać terminal przy panice.
+    let main_thread = thread::current().id();
     let config_text = match std::fs::read_to_string(paths::config_dir().join("config.toml")) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -95,7 +101,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         });
     }
 
-    let auth = resolve_auth(&config, http.as_ref())?;
+    let (auth, startup_warning) = resolve_auth(&config, http.as_ref())?;
     let token_for_history = match &auth {
         Auth::Token(t) => Some(SecretString::from(t.expose_secret().to_string())),
         Auth::Password { .. } => None,
@@ -114,6 +120,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let channel = Channel::new(config.channel.clone());
     let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images };
     let mut app = App::new(channel, opts);
+    if let Some(warning) = startup_warning {
+        app.status = warning;
+    }
     let mut images = ImageStore::new(THUMB_BUDGET);
     let mut preview: Option<AnimatedProtocol> = None;
     let mut ctx = Ctx {
@@ -134,25 +143,47 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if let Ok(size) = terminal.size() {
         ctx.term_size = (size.width, size.height);
     }
+    install_panic_hook(main_thread, config.mouse);
+    let _ = execute!(io::stdout(), EnableBracketedPaste);
     if config.mouse {
-        // Panic hook ratatui nie wyłącza raportowania myszy — dopinamy czyszczenie przed przywróceniem.
-        let prev_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let _ = execute!(io::stdout(), DisableMouseCapture);
-            prev_hook(info);
-        }));
         let _ = execute!(io::stdout(), EnableMouseCapture);
     }
     let result = event_loop(&mut terminal, &mut app, &mut images, &mut preview, &mut ctx, &rx, &irc);
-    if config.mouse {
-        let _ = execute!(io::stdout(), DisableMouseCapture);
-    }
+    leave_terminal_modes(config.mouse);
     ratatui::restore();
     result?;
     match ctx.quit_error.take() {
         Some(msg) => Err(msg),
         None => Ok(()),
     }
+}
+
+/// Czy ten wątek może przywracać terminal przy panice: tylko wątek główny. Hook `ratatui::init()`
+/// robi `restore()` w KAŻDYM wątku, więc panika zadania w puli (połknięta przez `catch_unwind`)
+/// zniszczyłaby ekran, a aplikacja działałaby dalej.
+fn should_restore_terminal(current: ThreadId, main: ThreadId) -> bool {
+    current == main
+}
+
+/// Wyłącza tryby terminala włączane przez nas (wklejanie, mysz); resztę robi `ratatui::restore()`.
+fn leave_terminal_modes(mouse: bool) {
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    if mouse {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
+}
+
+/// Zastępuje hook paniki z `ratatui::init()`: w wątku głównym przywraca terminal i woła poprzedni hook,
+/// w pozostałych wątkach nie dotyka terminala (wątki robocze zgłaszają błędy zdarzeniami, np. `ImageError`;
+/// na stderr nie piszemy, bo zepsułoby to ekran TUI). Wołać po `ratatui::init()`.
+fn install_panic_hook(main: ThreadId, mouse: bool) {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if should_restore_terminal(thread::current().id(), main) {
+            leave_terminal_modes(mouse);
+            prev_hook(info);
+        }
+    }));
 }
 
 /// Stan pomocniczy pętli: wątki, cache i flagi.
@@ -237,10 +268,8 @@ fn event_loop(
                 AppEvent::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => {
                     dirty = true;
                     let actions = app.on_key(k, now, app.view_height);
-                    for action in actions {
-                        if handle_action(action, app, terminal, preview, ctx, irc) {
-                            quit = true;
-                        }
+                    if run_actions(actions, app, terminal, images, preview, ctx, irc) {
+                        quit = true;
                     }
                 }
                 AppEvent::Input(Event::Mouse(m)) => {
@@ -251,10 +280,9 @@ fn event_loop(
                     };
                     if let Some(d) = delta {
                         dirty = true;
-                        for action in app.on_scroll(d) {
-                            if handle_action(action, app, terminal, preview, ctx, irc) {
-                                quit = true;
-                            }
+                        let actions = app.on_scroll(d);
+                        if run_actions(actions, app, terminal, images, preview, ctx, irc) {
+                            quit = true;
                         }
                     }
                 }
@@ -268,6 +296,10 @@ fn event_loop(
                         ctx.inflight.remove(&full_key);
                         submit_full(ctx, full_key, image_url, app.opts.font);
                     }
+                }
+                AppEvent::Input(Event::Paste(text)) => {
+                    dirty = true;
+                    app.on_paste(&text);
                 }
                 AppEvent::Input(_) => {}
                 AppEvent::Net(net) => {
@@ -290,7 +322,9 @@ fn event_loop(
         if quit || ctx.quit_error.is_some() {
             break;
         }
-        let _ = app.on_tick(Instant::now()); // TODO(faza2): wynik true => dirty = true
+        if app.on_tick(Instant::now()) {
+            dirty = true;
+        }
         if had_events {
             request_visible_images(app, images, ctx);
         }
@@ -298,20 +332,81 @@ fn event_loop(
     Ok(())
 }
 
+/// Krok wykonania: paczka linii IRC jednej wiadomości albo pojedyncza akcja.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Send(Vec<String>),
+    Other(Action),
+}
+
+/// Zbija kolejne `Action::SendLine` w jedną paczkę (kolejność zachowana), żeby `compose`
+/// (np. `BATCH multiline`) poszło do `send_all` bez wtrąceń innych linii.
+fn group_actions(actions: Vec<Action>) -> Vec<Step> {
+    let mut steps: Vec<Step> = Vec::new();
+    for action in actions {
+        match action {
+            Action::SendLine(line) => match steps.last_mut() {
+                Some(Step::Send(lines)) => lines.push(line),
+                _ => steps.push(Step::Send(vec![line])),
+            },
+            other => steps.push(Step::Other(other)),
+        }
+    }
+    steps
+}
+
+/// Komunikat dla użytkownika po nieudanej wysyłce.
+fn send_error_status(err: &SendError) -> String {
+    match err {
+        SendError::Invalid { index, reason } => {
+            format!("nie wysłano wiadomości: linia {} odrzucona ({reason})", index + 1)
+        }
+        SendError::Closed => String::from("nie wysłano wiadomości: brak połączenia z serwerem"),
+    }
+}
+
+fn send_lines(irc: &IrcHandle, lines: &[String], app: &mut App) {
+    if let Err(e) = irc.send_all(lines) {
+        app.status = send_error_status(&e);
+    }
+}
+
+/// Wykonuje akcje z zachowaniem kolejności; zwraca `true`, gdy trzeba zakończyć program.
+fn run_actions(
+    actions: Vec<Action>,
+    app: &mut App,
+    terminal: &mut ratatui::DefaultTerminal,
+    images: &mut ImageStore,
+    preview: &mut Option<AnimatedProtocol>,
+    ctx: &mut Ctx,
+    irc: &IrcHandle,
+) -> bool {
+    let mut quit = false;
+    for step in group_actions(actions) {
+        match step {
+            Step::Send(lines) => send_lines(irc, &lines, app),
+            Step::Other(action) => {
+                if handle_action(action, app, terminal, images, preview, ctx, irc) {
+                    quit = true;
+                }
+            }
+        }
+    }
+    quit
+}
+
 /// Zwraca `true`, gdy trzeba zakończyć program.
 fn handle_action(
     action: Action,
     app: &mut App,
     terminal: &mut ratatui::DefaultTerminal,
+    images: &mut ImageStore,
     preview: &mut Option<AnimatedProtocol>,
     ctx: &mut Ctx,
     irc: &IrcHandle,
 ) -> bool {
     match action {
-        // TODO(faza2): wysyłać całą paczkę przez `IrcHandle::send_all` i pokazywać błąd w statusie.
-        Action::SendLine(line) => {
-            let _ = irc.send(line);
-        }
+        Action::SendLine(line) => send_lines(irc, &[line], app),
         Action::Quit => return true,
         Action::OpenUrl(url) => {
             if let Err(e) = opener::open(&url) {
@@ -346,6 +441,8 @@ fn handle_action(
         Action::Redraw => {
             let _ = terminal.clear();
             *preview = None;
+            // Ręczne odświeżenie daje obrazkom z błędem drugą szansę.
+            images.clear_failed();
         }
     }
     if matches!(app.mode, Mode::Normal) {
@@ -384,6 +481,7 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             ctx.ready_once = true;
         }
         NetEvent::Server(ev) => app.apply(&ev, now),
+        // Tylko jawne odrzucenie przez serwer kasuje token; timeout (`AuthTimeout`) go zachowuje.
         NetEvent::AuthFailed => {
             let msg = if ctx.token.is_some() {
                 // Token odrzucony: usuwamy go, żeby następny start spróbował zalogować się ponownie.
@@ -394,15 +492,18 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             };
             ctx.quit_error = Some(msg);
         }
-        // TODO(faza2): właściwa obsługa nowych zdarzeń (komunikaty, kasowanie tokenu tylko przy AuthFailed).
         NetEvent::AuthTimeout => {
-            ctx.quit_error = Some(String::from("brak odpowiedzi serwera po logowaniu (timeout) — token zachowany"));
+            ctx.quit_error = Some(String::from(
+                "serwer nie odpowiedział po logowaniu (timeout) — token zachowany, spróbuj uruchomić poorterm ponownie",
+            ));
         }
         NetEvent::JoinFailed(msg) => ctx.quit_error = Some(msg),
         NetEvent::CapsNegotiated(caps) => app.channel.set_caps(&caps),
         NetEvent::Warning(msg) => app.status = msg,
         NetEvent::Disconnected { reason, retry_in } => {
             app.channel.users.clear();
+            // Po ponownym połączeniu capy trzeba uzgodnić od nowa.
+            app.channel.set_caps(&Caps::default());
             app.connection = format!("rozłączono ({reason}), ponawiam za {}s", retry_in.as_secs());
         }
     }
@@ -465,14 +566,14 @@ fn handle_image(
             ctx.inflight.remove(&key);
             match proto {
                 Ok(p) => images.put_emote(&file, p),
-                Err(_) => images.failed(&key),
+                Err(e) => mark_failed(images, &key, &e),
             }
         }
         ImageReady::Thumb { key, result } => {
             ctx.inflight.remove(&key);
             match result {
                 Ok((proto, budget)) => images.put_thumb(&key, proto, budget),
-                Err(_) => images.failed(&key),
+                Err(e) => mark_failed(images, &key, &e),
             }
         }
         ImageReady::Full { key, result } => {
@@ -485,9 +586,22 @@ fn handle_image(
                         *preview = Some(proto);
                     }
                 }
-                Err(e) => app.status = format!("podgląd: {e}"),
+                Err(e) => {
+                    if let Some(active) = key.strip_prefix("full:") {
+                        app.set_preview_error(active, &e.message);
+                    }
+                }
             }
         }
+    }
+}
+
+/// Zapisuje błąd obrazka: przejściowy wygasa (30 s, potem 2 min), trwały zostaje do `clear_failed`.
+fn mark_failed(images: &mut ImageStore, key: &str, error: &ImageError) {
+    if error.transient {
+        images.failed_transient(key);
+    } else {
+        images.failed(key);
     }
 }
 
@@ -516,6 +630,72 @@ fn request_visible_images(app: &mut App, images: &ImageStore, ctx: &mut Ctx) {
     }
 }
 
+/// Sieć i `Status` 408/429/5xx są przejściowe; reszta (zły host, treść, rozmiar, 4xx) jest trwała.
+fn classify_fetch_error(e: &NetError) -> ImageError {
+    let transient = match e {
+        NetError::Transport(_) => true,
+        NetError::Status(code) => matches!(code, 408 | 429 | 500..=599),
+        NetError::TooLarge | NetError::NotAllowed | NetError::BadContent(_) => false,
+    };
+    ImageError { transient, message: e.to_string() }
+}
+
+/// Treść paniki bez znaków sterujących i krótka (trafia na ekran).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let raw = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    raw.chars().filter(|c| !c.is_control()).take(120).collect()
+}
+
+/// Wykonuje zadanie, a panikę (dekoder na złośliwym pliku) zamienia w trwały `ImageError`.
+fn guard_job<T>(job: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError> {
+    std::panic::catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|payload| {
+        let detail = panic_message(payload.as_ref());
+        Err(ImageError::permanent(format!("panika dekodera: {detail}")))
+    })
+}
+
+/// Pobiera (`fetch`) i koduje obrazek; ZAWSZE zwraca zdarzenie (także po panice zadania),
+/// inaczej klucz zostałby w `inflight` na zawsze.
+fn run_image_job(
+    kind: JobKind,
+    picker: &Picker,
+    fetch: impl FnOnce() -> Result<Vec<u8>, NetError>,
+) -> ImageReady {
+    match kind {
+        JobKind::Emote { file, font } => {
+            let proto = guard_job(|| {
+                let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
+                media::encode_animated(picker, &bytes, EncodeTarget::Emote { font })
+                    .map(|(p, _)| p)
+                    .map_err(ImageError::permanent)
+            });
+            ImageReady::Emote { file, proto }
+        }
+        JobKind::Thumb { key, font, width } => {
+            let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
+            let result = guard_job(|| {
+                let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
+                media::encode_animated(picker, &bytes, EncodeTarget::Thumb { font, max_rows: MAX_THUMB_ROWS, max_cols })
+                    .map_err(ImageError::permanent)
+            });
+            ImageReady::Thumb { key, result }
+        }
+        JobKind::Full { key, font, max_cols, max_rows } => {
+            let result = guard_job(|| {
+                let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
+                media::encode_animated(picker, &bytes, EncodeTarget::Full { font, max_rows, max_cols })
+                    .map(|(p, _)| p)
+                    .map_err(ImageError::permanent)
+            });
+            ImageReady::Full { key, result }
+        }
+    }
+}
+
 /// Pobieranie, dekodowanie, skalowanie i kodowanie do protokołu terminala odbywa się w puli wątków.
 fn submit_image(ctx: &mut Ctx, prio: Priority, url: String, kind: JobKind) {
     let http = Arc::clone(&ctx.http);
@@ -525,45 +705,24 @@ fn submit_image(ctx: &mut Ctx, prio: Priority, url: String, kind: JobKind) {
     ctx.pool.submit(
         prio,
         Box::new(move || {
-            let fetched = fetch_image(http.as_ref(), cache.as_ref(), &url).map_err(|e| e.to_string());
-            let ev = match kind {
-                JobKind::Emote { file, font } => {
-                    let proto = fetched.and_then(|b| {
-                        media::encode_animated(&picker, &b, EncodeTarget::Emote { font }).map(|(p, _)| p)
-                    });
-                    ImageReady::Emote { file, proto }
-                }
-                JobKind::Thumb { key, font, width } => {
-                    let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
-                    let result = fetched.and_then(|b| {
-                        media::encode_animated(
-                            &picker,
-                            &b,
-                            EncodeTarget::Thumb { font, max_rows: MAX_THUMB_ROWS, max_cols },
-                        )
-                    });
-                    ImageReady::Thumb { key, result }
-                }
-                JobKind::Full { key, font, max_cols, max_rows } => {
-                    let result = fetched.and_then(|b| {
-                        media::encode_animated(
-                            &picker,
-                            &b,
-                            EncodeTarget::Full { font, max_rows, max_cols },
-                        )
-                        .map(|(p, _)| p)
-                    });
-                    ImageReady::Full { key, result }
-                }
-            };
+            let ev = run_image_job(kind, &picker, || fetch_image(http.as_ref(), cache.as_ref(), &url));
             let _ = tx.send(AppEvent::Image(ev));
         }),
     );
 }
 
+/// Czy zdarzenie wejścia warto przekazać pętli UI. Ruch myszy (`Moved`; crossterm raportuje go przy
+/// `mouse = true`) odrzucamy u źródła, żeby nie budził pętli ani `request_visible_images`.
+fn forward_input_event(ev: &Event) -> bool {
+    !matches!(ev, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
+}
+
 fn spawn_input_thread(tx: mpsc::Sender<AppEvent>) {
     thread::spawn(move || {
         while let Ok(ev) = crossterm::event::read() {
+            if !forward_input_event(&ev) {
+                continue;
+            }
             if tx.send(AppEvent::Input(ev)).is_err() {
                 break;
             }
@@ -596,8 +755,11 @@ fn spawn_history_refresh(
     });
 }
 
+/// Wynik logowania: sposób autoryzacji i ewentualne ostrzeżenie dla statusu (np. nieudany zapis tokenu).
+type LoginResult = Result<(Auth, Option<String>), String>;
+
 /// Ustala sposób logowania (token z pliku, REST z env albo pytanie o hasło + REST z zapisem tokenu).
-fn resolve_auth(config: &Config, http: &dyn Http) -> Result<Auth, String> {
+fn resolve_auth(config: &Config, http: &dyn Http) -> LoginResult {
     let token = match auth::load_token() {
         Ok(secret) => Some(secret),
         Err(SecretError::Missing) => None,
@@ -614,7 +776,7 @@ fn resolve_auth(config: &Config, http: &dyn Http) -> Result<Auth, String> {
     let env_pass = std::env::var("POORTERM_PASSWORD").ok().filter(|s| !s.is_empty());
     let plan = plan_auth(token.is_some(), env_user.clone(), env_pass.clone());
     match plan {
-        AuthPlan::UseToken => Ok(Auth::Token(token.expect("plan UseToken wymaga tokenu"))),
+        AuthPlan::UseToken => Ok((Auth::Token(token.expect("plan UseToken wymaga tokenu")), None)),
         AuthPlan::RestLogin => {
             let user = env_user.unwrap_or_default();
             let pass = env_pass.unwrap_or_default();
@@ -631,34 +793,78 @@ fn resolve_auth(config: &Config, http: &dyn Http) -> Result<Auth, String> {
     }
 }
 
+/// Ile razy ponawiamy logowanie po 429 (poza pierwszą próbą).
+const LOGIN_RATE_LIMIT_RETRIES: u32 = 3;
+
+/// Opóźnienie przed ponowieniem po 429: `Retry-After` albo 2, 3, 4 s; zawsze w zakresie 2–10 s.
+fn rate_limit_delay(retry_after: Option<u64>, attempt: u32) -> Duration {
+    Duration::from_secs(retry_after.unwrap_or(2 + u64::from(attempt)).clamp(2, 10))
+}
+
+/// Ponawia `attempt` TYLKO przy `RateLimited` (429), maksymalnie `LOGIN_RATE_LIMIT_RETRIES` razy.
+/// Inne wyniki i błędy (w tym odrzucenie 4xx) wracają od razu. Po wyczerpaniu zwraca ostatnie `RateLimited`.
+fn retry_rate_limited(
+    mut attempt: impl FnMut() -> Result<LoginOutcome, NetError>,
+    sleep: &dyn Fn(Duration),
+) -> Result<LoginOutcome, NetError> {
+    let mut retries = 0;
+    loop {
+        match attempt()? {
+            LoginOutcome::RateLimited { retry_after } if retries < LOGIN_RATE_LIMIT_RETRIES => {
+                let delay = rate_limit_delay(retry_after, retries);
+                eprintln!("Zbyt wiele prób logowania (429) — ponawiam za {} s.", delay.as_secs());
+                sleep(delay);
+                retries += 1;
+            }
+            other => return Ok(other),
+        }
+    }
+}
+
+/// Zapisuje token; przy błędzie zwraca komunikat (bez wartości sekretu).
+fn store_token(token: &SecretString) -> Option<String> {
+    auth::save_secret(&auth::token_path(), token.expose_secret())
+        .err()
+        .map(|e| format!("Nie udało się zapisać tokenu: {e}"))
+}
+
+const RATE_LIMITED_MSG: &str = "zbyt wiele prób logowania (HTTP 429) — spróbuj ponownie za chwilę";
+
 /// `POST /api/auth/login`; przy 402 pyta o kod z e-maila. Po sukcesie zapisuje token.
-/// Odrzucone dane (4xx) przerywają logowanie od razu; fallback do `LOGIN` tylko przy awarii sieci/5xx.
-fn rest_login_flow(http: &dyn Http, user: &str, pass: &str) -> Result<Auth, String> {
-    match auth::rest_login(http, user, pass) {
+/// 429 jest ponawiane z opóźnieniem; odrzucone dane (4xx) przerywają logowanie od razu;
+/// fallback do `LOGIN` tylko przy awarii sieci/5xx.
+fn rest_login_flow(http: &dyn Http, user: &str, pass: &str) -> LoginResult {
+    rest_login_flow_with(http, user, pass, &thread::sleep)
+}
+
+fn rest_login_flow_with(http: &dyn Http, user: &str, pass: &str, sleep: &dyn Fn(Duration)) -> LoginResult {
+    match retry_rate_limited(|| auth::rest_login(http, user, pass), sleep) {
         Ok(LoginOutcome::Token(t)) => {
-            let _ = auth::save_secret(&auth::token_path(), t.expose_secret());
-            Ok(Auth::Token(t))
+            let warning = store_token(&t);
+            Ok((Auth::Token(t), warning))
         }
         Ok(LoginOutcome::NeedsEmailCode { email }) => {
             let code = prompt_line(&format!("Kod z e-maila wysłany na {email}: "))?;
-            match auth::verify_email(http, &email, &code) {
+            match retry_rate_limited(|| auth::verify_email(http, &email, &code), sleep) {
                 Ok(LoginOutcome::Token(t)) => {
-                    let _ = auth::save_secret(&auth::token_path(), t.expose_secret());
-                    Ok(Auth::Token(t))
+                    let warning = store_token(&t);
+                    Ok((Auth::Token(t), warning))
                 }
+                Ok(LoginOutcome::RateLimited { .. }) => Err(String::from(RATE_LIMITED_MSG)),
                 Ok(LoginOutcome::Rejected) | Ok(LoginOutcome::NeedsEmailCode { .. }) => {
                     Err(String::from("nieprawidłowy kod weryfikacyjny z e-maila"))
                 }
                 Err(_) => {
                     eprintln!("Weryfikacja REST niedostępna — próbuję zwykłego LOGIN na IRC.");
-                    Ok(password_auth(user, pass))
+                    Ok((password_auth(user, pass), None))
                 }
             }
         }
+        Ok(LoginOutcome::RateLimited { .. }) => Err(String::from(RATE_LIMITED_MSG)),
         Ok(LoginOutcome::Rejected) => Err(String::from("logowanie odrzucone — sprawdź login i hasło")),
         Err(_) => {
             eprintln!("Logowanie REST niedostępne — próbuję zwykłego LOGIN na IRC.");
-            Ok(password_auth(user, pass))
+            Ok((password_auth(user, pass), None))
         }
     }
 }
@@ -686,6 +892,7 @@ fn is_iterm2() -> bool {
 /// Parsuje odpowiedź iTerm2 `\x1b]1337;ReportCellSize=<h>;<w>[;<scale>]\x1b\\` (lub `\x07`)
 /// i przelicza punkty logiczne na fizyczne piksele (`width*scale`, `height*scale`),
 /// ponieważ `OSC 1337 width=Npx;height=Mpx` w iTerm2 używa pikseli fizycznych (Retina = 2×).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_iterm2_cell_size(reply: &str) -> Option<(u16, u16)> {
     let rest = reply.split("ReportCellSize=").nth(1)?;
     let body = rest.split(['\x07', '\x1b']).next()?;
@@ -701,37 +908,72 @@ fn parse_iterm2_cell_size(reply: &str) -> Option<(u16, u16)> {
     Some((w_px, h_px))
 }
 
+/// Łączny limit czasu na odpowiedź iTerm2 (`ReportCellSize` + DA1).
+#[cfg_attr(not(unix), allow(dead_code))]
+const ITERM2_QUERY_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// Zbiera odpowiedź terminala bajt po bajcie aż do końca DA1 (`ESC [ ? ... c`), limitu 256 B
+/// albo ciszy (`next` zwraca `None` po przekroczeniu czasu lub EOF).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn collect_iterm2_reply(mut next: impl FnMut() -> Option<u8>) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(128);
+    let mut in_da1 = false;
+    while buf.len() < 256 {
+        let Some(byte) = next() else { break };
+        buf.push(byte);
+        if buf.ends_with(b"\x1b[?") {
+            in_da1 = true;
+        } else if in_da1 && byte == b'c' {
+            break;
+        }
+    }
+    buf
+}
+
+/// Jeden bajt ze stdin (fd 0) przed `deadline`; `None` po czasie, błędzie lub EOF.
+/// `poll` + `read` na fd omijają bufor `std::io::Stdin`, więc po timeoucie nic nie zostaje „zjedzone”.
+#[cfg(unix)]
+fn read_stdin_byte_until(deadline: Instant) -> Option<u8> {
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    let millis = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: `fd` to poprawna struktura na stosie, a liczba deskryptorów to 1.
+    let ready = unsafe { libc::poll(&mut fd, 1, millis) };
+    if ready <= 0 || fd.revents & libc::POLLIN == 0 {
+        return None;
+    }
+    let mut byte = 0u8;
+    // SAFETY: czytamy najwyżej 1 bajt do zmiennej na stosie.
+    let n = unsafe { libc::read(0, (&mut byte as *mut u8).cast::<libc::c_void>(), 1) };
+    (n == 1).then_some(byte)
+}
+
 /// Pyta iTerm2 o rzeczywisty rozmiar komórki w pikselach fizycznych (`ReportCellSize` + `DA1` jako znacznik końca).
-/// Wywoływane tylko po udanej sondzie `stdio` i poza `tmux`, żeby nigdy nie zawisnąć na nieodpowiadającym terminalu.
+/// Wywoływane tylko po udanej sondzie `stdio` i poza `tmux`; odpowiedź czekamy najwyżej
+/// `ITERM2_QUERY_TIMEOUT`, po czym zwracamy `None` (nigdy nie zawisamy na nieodpowiadającym terminalu).
+#[cfg(unix)]
 fn query_iterm2_cell_size() -> Option<(u16, u16)> {
+    use std::io::IsTerminal;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return None;
     }
-    enable_raw_mode().ok()?;
+    crossterm::terminal::enable_raw_mode().ok()?;
     let result = (|| {
         let mut out = io::stdout();
         out.write_all(b"\x1b]1337;ReportCellSize\x07\x1b[c").ok()?;
         out.flush().ok()?;
-        let mut stdin = io::stdin().lock();
-        let mut buf = Vec::with_capacity(128);
-        let mut byte = [0u8; 1];
-        let mut in_da1 = false;
-        while buf.len() < 256 {
-            if stdin.read(&mut byte).ok()? == 0 {
-                break;
-            }
-            buf.push(byte[0]);
-            if buf.ends_with(b"\x1b[?") {
-                in_da1 = true;
-            } else if in_da1 && byte[0] == b'c' {
-                break;
-            }
-        }
-        let text = String::from_utf8_lossy(&buf);
-        parse_iterm2_cell_size(&text)
+        let deadline = Instant::now() + ITERM2_QUERY_TIMEOUT;
+        let buf = collect_iterm2_reply(|| read_stdin_byte_until(deadline));
+        parse_iterm2_cell_size(&String::from_utf8_lossy(&buf))
     })();
-    let _ = disable_raw_mode();
+    let _ = crossterm::terminal::disable_raw_mode();
     result
+}
+
+/// iTerm2 działa tylko na macOS, więc poza unixem nie pytamy.
+#[cfg(not(unix))]
+fn query_iterm2_cell_size() -> Option<(u16, u16)> {
+    None
 }
 
 /// Zapytanie terminala o protokół i rozmiar komórki; bezpieczny zapas to półbloki (ADR-0003).
@@ -791,7 +1033,161 @@ mod tests {
         assert!(rest_login_flow(&rejected, "u", "zle").is_err());
 
         let outage = crate::net::test_support::FakeHttp::new(503, "text/plain", b"err");
-        assert!(matches!(rest_login_flow(&outage, "u", "ok"), Ok(Auth::Password { .. })));
+        assert!(matches!(rest_login_flow(&outage, "u", "ok"), Ok((Auth::Password { .. }, None))));
+    }
+
+    #[test]
+    fn rate_limit_is_retried_then_refused_without_irc_fallback() {
+        use std::cell::Cell;
+        let limited = crate::net::test_support::FakeHttp::new(429, "application/json", b"{}");
+        let sleeps = Cell::new(0u32);
+        let result = rest_login_flow_with(&limited, "u", "p", &|_| sleeps.set(sleeps.get() + 1));
+        assert!(result.is_err());
+        assert_eq!(sleeps.get(), LOGIN_RATE_LIMIT_RETRIES);
+    }
+
+    #[test]
+    fn rate_limit_retry_stops_on_first_non_429() {
+        let mut calls = 0;
+        let outcome = retry_rate_limited(
+            || {
+                calls += 1;
+                Ok(if calls < 3 { LoginOutcome::RateLimited { retry_after: Some(1) } } else { LoginOutcome::Rejected })
+            },
+            &|_| {},
+        );
+        assert!(matches!(outcome, Ok(LoginOutcome::Rejected)));
+        assert_eq!(calls, 3);
+
+        // Odrzucenie 4xx nie jest ponawiane.
+        let mut calls = 0;
+        let _ = retry_rate_limited(
+            || {
+                calls += 1;
+                Ok(LoginOutcome::Rejected)
+            },
+            &|_| {},
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn rate_limit_delay_is_clamped() {
+        assert_eq!(rate_limit_delay(None, 0), Duration::from_secs(2));
+        assert_eq!(rate_limit_delay(None, 2), Duration::from_secs(4));
+        assert_eq!(rate_limit_delay(Some(0), 0), Duration::from_secs(2));
+        assert_eq!(rate_limit_delay(Some(3600), 0), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn only_main_thread_restores_terminal() {
+        let main = thread::current().id();
+        assert!(should_restore_terminal(main, main));
+        let other = thread::spawn(|| thread::current().id()).join().unwrap();
+        assert!(!should_restore_terminal(other, main));
+    }
+
+    #[test]
+    fn classifies_fetch_errors() {
+        assert!(classify_fetch_error(&NetError::Transport("x".into())).transient);
+        assert!(classify_fetch_error(&NetError::Status(503)).transient);
+        assert!(classify_fetch_error(&NetError::Status(429)).transient);
+        assert!(!classify_fetch_error(&NetError::Status(404)).transient);
+        assert!(!classify_fetch_error(&NetError::TooLarge).transient);
+        assert!(!classify_fetch_error(&NetError::NotAllowed).transient);
+        assert!(!classify_fetch_error(&NetError::BadContent("text/html".into())).transient);
+    }
+
+    #[test]
+    fn job_panic_yields_permanent_error_event() {
+        let picker = Picker::halfblocks();
+        let kind = JobKind::Thumb { key: "thumb:k".into(), font: (8, 16), width: 80 };
+        match run_image_job(kind, &picker, || panic!("zlosliwy plik")) {
+            ImageReady::Thumb { key, result: Err(e) } => {
+                assert_eq!(key, "thumb:k");
+                assert!(!e.transient);
+                assert!(e.message.contains("panika dekodera"), "{e}");
+            }
+            _ => panic!("oczekiwano błędu miniatury"),
+        }
+    }
+
+    #[test]
+    fn job_errors_are_typed() {
+        let picker = Picker::halfblocks();
+        let net = run_image_job(
+            JobKind::Full { key: "full:k".into(), font: (8, 16), max_cols: 20, max_rows: 10 },
+            &picker,
+            || Err(NetError::Transport("timeout".into())),
+        );
+        assert!(matches!(net, ImageReady::Full { result: Err(ref e), .. } if e.transient));
+        let decode = run_image_job(
+            JobKind::Emote { file: "a".into(), font: (8, 16) },
+            &picker,
+            || Ok(b"to nie jest obrazek".to_vec()),
+        );
+        assert!(matches!(decode, ImageReady::Emote { proto: Err(ref e), .. } if !e.transient));
+    }
+
+    #[test]
+    fn mark_failed_respects_transience() {
+        let mut images = ImageStore::new(1024);
+        mark_failed(&mut images, "a", &ImageError::transient("x"));
+        mark_failed(&mut images, "b", &ImageError::permanent("x"));
+        assert!(images.is_failed("a"));
+        assert!(images.is_failed("b"));
+        images.clear_failed();
+        assert!(!images.is_failed("a") && !images.is_failed("b"));
+    }
+
+    #[test]
+    fn groups_consecutive_send_lines_in_order() {
+        let steps = group_actions(vec![
+            Action::SendLine("a".into()),
+            Action::SendLine("b".into()),
+            Action::Redraw,
+            Action::SendLine("c".into()),
+        ]);
+        assert_eq!(
+            steps,
+            vec![
+                Step::Send(vec!["a".into(), "b".into()]),
+                Step::Other(Action::Redraw),
+                Step::Send(vec!["c".into()]),
+            ]
+        );
+        assert!(group_actions(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn send_errors_have_polish_status() {
+        assert!(send_error_status(&SendError::Closed).contains("brak połączenia"));
+        let invalid = SendError::Invalid { index: 1, reason: "pusta linia" };
+        let text = send_error_status(&invalid);
+        assert!(text.contains("linia 2") && text.contains("pusta linia"), "{text}");
+    }
+
+    #[test]
+    fn mouse_move_is_not_forwarded() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+        let mouse = |kind| Event::Mouse(MouseEvent { kind, column: 1, row: 1, modifiers: KeyModifiers::NONE });
+        assert!(!forward_input_event(&mouse(MouseEventKind::Moved)));
+        assert!(forward_input_event(&mouse(MouseEventKind::ScrollUp)));
+        assert!(forward_input_event(&Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))));
+        assert!(forward_input_event(&Event::Paste("x".into())));
+    }
+
+    #[test]
+    fn iterm2_reply_collection_stops_on_da1_silence_and_limit() {
+        let reply = b"\x1b]1337;ReportCellSize=16.0;8.0;1.0\x07\x1b[?62;4cNADMIAR";
+        let mut it = reply.iter().copied();
+        let buf = collect_iterm2_reply(|| it.next());
+        assert!(buf.ends_with(b"4c"), "{buf:?}");
+        assert_eq!(parse_iterm2_cell_size(&String::from_utf8_lossy(&buf)), Some((8, 16)));
+        // Cisza (timeout) kończy zbieranie bez zawieszenia.
+        assert!(collect_iterm2_reply(|| None).is_empty());
+        // Limit 256 B przy niekończącym się strumieniu.
+        assert_eq!(collect_iterm2_reply(|| Some(b'x')).len(), 256);
     }
 
     #[test]

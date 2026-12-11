@@ -9,11 +9,35 @@ use crate::{
     poorchat::{decoder::ServerEvent, tags::EmoteDef},
 };
 
+/// Błąd przygotowania obrazka. `transient`: warto spróbować ponownie później (sieć, 5xx, 429);
+/// inaczej błąd jest trwały (zły format, za duży obrazek, panika dekodera).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageError {
+    pub transient: bool,
+    pub message: String,
+}
+
+impl ImageError {
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self { transient: true, message: message.into() }
+    }
+
+    pub fn permanent(message: impl Into<String>) -> Self {
+        Self { transient: false, message: message.into() }
+    }
+}
+
+impl std::fmt::Display for ImageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Gotowy obrazek (lub animacja) zakodowany w wątku roboczym `Pool` (nie blokuje pętli UI).
 pub enum ImageReady {
-    Emote { file: String, proto: Result<AnimatedProtocol, String> },
-    Thumb { key: String, result: Result<(AnimatedProtocol, usize), String> },
-    Full { key: String, result: Result<AnimatedProtocol, String> },
+    Emote { file: String, proto: Result<AnimatedProtocol, ImageError> },
+    Thumb { key: String, result: Result<(AnimatedProtocol, usize), ImageError> },
+    Full { key: String, result: Result<AnimatedProtocol, ImageError> },
 }
 
 // Zdarzenia są krótkotrwałe (kolejka mpsc), więc różnica rozmiarów wariantów nie ma znaczenia.

@@ -1644,6 +1644,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "image",
+ "libc",
  "ratatui",
  "ratatui-image",
  "rpassword",
