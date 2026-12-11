@@ -477,6 +477,14 @@ fn run_connection(
         }
 
         let now = Instant::now();
+        if ready {
+            // Cichy tik: wygaś batche po TTL, nawet gdy serwer nic nie wysyła.
+            for ev in decoder.tick(now) {
+                if !emit(events, NetEvent::Server(ev)) {
+                    return Err(ConnError::UiClosed);
+                }
+            }
+        }
         for out in session.on_tick(now) {
             match out {
                 SessionOut::AuthTimedOut => return Err(ConnError::AuthTimeout),

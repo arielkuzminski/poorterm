@@ -1,6 +1,6 @@
 //! Dekoder: surowe linie IRC → zdarzenia Poorchata, z obsługą `BATCH multiline`.
 
-use std::{collections::HashMap, time::{Duration, Instant}};
+use std::{collections::{HashMap, VecDeque}, time::{Duration, Instant}};
 
 use serde_json::Value;
 
@@ -67,11 +67,15 @@ const MAX_OPEN_BATCHES: usize = 64;
 /// Niezamknięty batch starszy niż to jest wyrzucany (serwer mógł zerwać połączenie w trakcie).
 const BATCH_TTL: Duration = Duration::from_secs(60);
 const MAX_BATCH_BYTES: usize = 16 * 1024;
+/// Ile identyfikatorów porzuconych batchy pamiętamy (spóźnione linie takiego batcha są odrzucane po cichu).
+const MAX_ABANDONED_IDS: usize = 64;
 
 #[derive(Default)]
 pub struct Decoder {
     batches: HashMap<String, OpenBatch>,
     next_seq: u64,
+    /// Id batchy porzuconych (TTL albo limit); najstarszy wypada pierwszy.
+    abandoned_ids: VecDeque<String>,
 }
 
 impl Decoder {
@@ -91,6 +95,20 @@ impl Decoder {
         events
     }
 
+    /// Wołane z cichego tiku (bez nowych linii): wygasza batche po TTL, żeby zebrany tekst
+    /// nie czekał na kolejną linię z serwera.
+    pub fn tick(&mut self, now: Instant) -> Vec<ServerEvent> {
+        self.expire(now)
+    }
+
+    fn remember_abandoned(&mut self, id: String) {
+        self.abandoned_ids.retain(|known| *known != id);
+        if self.abandoned_ids.len() >= MAX_ABANDONED_IDS {
+            self.abandoned_ids.pop_front();
+        }
+        self.abandoned_ids.push_back(id);
+    }
+
     /// Wyrzuca batche starsze niż `BATCH_TTL`; to, co zdążyły zebrać, wychodzi jako wiadomość z oznaczeniem obcięcia.
     fn expire(&mut self, now: Instant) -> Vec<ServerEvent> {
         let stale: Vec<String> = self
@@ -103,6 +121,7 @@ impl Decoder {
         for id in stale {
             if let Some(batch) = self.batches.remove(&id) {
                 events.extend(abandoned(batch));
+                self.remember_abandoned(id);
             }
         }
         events
@@ -167,7 +186,10 @@ impl Decoder {
                     && let Some(batch) = self.batches.remove(&oldest)
                 {
                     events.extend(abandoned(batch));
+                    self.remember_abandoned(oldest);
                 }
+                // Ponowne użycie id: stare porzucenie przestaje obowiązywać.
+                self.abandoned_ids.retain(|known| known != id);
                 let seq = self.next_seq;
                 self.next_seq += 1;
                 self.batches.insert(
@@ -186,7 +208,11 @@ impl Decoder {
                     let target = batch.open.params.get(2).cloned().unwrap_or_default();
                     one(ServerEvent::Message(chat_line(&batch.open, target, batch.text, false)))
                 }
-                None => Vec::new(),
+                None => {
+                    // Zamknięcie batcha porzuconego wcześniej: id można zapomnieć.
+                    self.abandoned_ids.retain(|known| known != id);
+                    Vec::new()
+                }
             };
         }
         Vec::new()
@@ -213,6 +239,13 @@ impl Decoder {
             } else {
                 batch.truncated = true;
             }
+            return Vec::new();
+        }
+        // Spóźniona linia batcha, który już wyemitowaliśmy jako obciętą wiadomość: odrzucamy po cichu
+        // (inaczej wychodziłaby jako osobna, urwana wiadomość). Id nieznane decoderowi przechodzą dalej.
+        if let Some(batch_id) = msg.tag("batch")
+            && self.abandoned_ids.iter().any(|known| known == batch_id)
+        {
             return Vec::new();
         }
         let target = msg.params.first().map(String::as_str).unwrap_or("");
@@ -498,5 +531,48 @@ mod tests {
         let events = feed_all(&mut dec, &["@batch=nieznany :n!u@h PRIVMSG #k :widoczna"]);
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "widoczna"), "{events:?}");
+    }
+
+    #[test]
+    fn late_lines_of_expired_batch_are_dropped_silently() {
+        let mut dec = Decoder::new();
+        let t0 = Instant::now();
+        dec.feed_at(parsed(":n!u@h BATCH +y multiline #k"), t0);
+        dec.feed_at(parsed("@batch=y :n!u@h PRIVMSG #k :pierwsza"), t0);
+        let expired = dec.tick(t0 + Duration::from_secs(61));
+        assert!(matches!(&expired[0], ServerEvent::Message(l) if l.text == "pierwsza … [obcięto]"), "{expired:?}");
+        // Spóźnione linie i zamknięcie nie tworzą osobnych wiadomości.
+        let late = dec.feed_at(parsed("@batch=y :n!u@h PRIVMSG #k :druga"), t0 + Duration::from_secs(62));
+        assert!(late.is_empty(), "{late:?}");
+        assert!(dec.feed_at(parsed("BATCH -y"), t0 + Duration::from_secs(62)).is_empty());
+        // Po zamknięciu id jest zapomniane: kolejna linia z tym id (inny typ batcha) przechodzi.
+        let again = dec.feed_at(parsed("@batch=y :n!u@h PRIVMSG #k :obca"), t0 + Duration::from_secs(63));
+        assert_eq!(again.len(), 1);
+    }
+
+    #[test]
+    fn late_lines_of_evicted_batch_are_dropped_and_unknown_ids_pass() {
+        let mut dec = Decoder::new();
+        let t0 = Instant::now();
+        for i in 0..=MAX_OPEN_BATCHES {
+            dec.feed_at(parsed(&format!(":n!u@h BATCH +b{i} multiline #k")), t0 + Duration::from_millis(i as u64));
+            if i == 0 {
+                dec.feed_at(parsed("@batch=b0 :n!u@h PRIVMSG #k :zebrane"), t0);
+            }
+        }
+        // b0 wyparty limitem: jego spóźniona linia znika, a linia z nieznanym id nadal wychodzi.
+        assert!(dec.feed_at(parsed("@batch=b0 :n!u@h PRIVMSG #k :ogon"), t0).is_empty());
+        let unknown = dec.feed_at(parsed("@batch=nigdy :n!u@h PRIVMSG #k :widoczna"), t0);
+        assert!(matches!(&unknown[0], ServerEvent::Message(l) if l.text == "widoczna"), "{unknown:?}");
+    }
+
+    #[test]
+    fn abandoned_ids_are_bounded() {
+        let mut dec = Decoder::new();
+        for i in 0..(MAX_ABANDONED_IDS + 10) {
+            dec.remember_abandoned(format!("id{i}"));
+        }
+        assert_eq!(dec.abandoned_ids.len(), MAX_ABANDONED_IDS);
+        assert!(!dec.abandoned_ids.iter().any(|k| k == "id0"));
     }
 }
