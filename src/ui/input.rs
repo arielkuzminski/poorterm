@@ -132,7 +132,14 @@ impl LineEditor {
     pub fn visible_slice(&mut self, max_cols: u16) -> (String, u16) {
         let max_cols = usize::from(max_cols.max(1));
         let graphemes: Vec<&str> = self.text.graphemes(true).collect();
-        let widths: Vec<usize> = graphemes.iter().map(|g| grapheme_width(g)).collect();
+        // Sumy prefiksowe szerokości: `pre[i]` to szerokość grafemów `0..i`, więc szerokość dowolnego
+        // zakresu to różnica dwóch wartości, a całość jest liniowa (wklejka 100 tys. znaków).
+        let mut pre: Vec<usize> = Vec::with_capacity(graphemes.len() + 1);
+        pre.push(0);
+        for g in &graphemes {
+            pre.push(pre[pre.len() - 1] + grapheme_width(g));
+        }
+        let span = |from: usize, to: usize| pre[to] - pre[from];
         let mut cursor_idx = 0;
         let mut bytes = 0;
         while cursor_idx < graphemes.len() && bytes < self.cursor {
@@ -145,25 +152,26 @@ impl LineEditor {
         if cursor_idx < offset {
             offset = cursor_idx;
         }
-        while offset < cursor_idx && widths[offset..cursor_idx].iter().sum::<usize>() > limit {
+        while offset < cursor_idx && span(offset, cursor_idx) > limit {
             offset += 1;
         }
         // Po skróceniu tekstu nie zostawiamy pustego miejsca z lewej, jeśli reszta się mieści.
-        while offset > 0 && widths[offset - 1..].iter().sum::<usize>() <= limit {
+        while offset > 0 && span(offset - 1, graphemes.len()) <= limit {
             offset -= 1;
         }
         self.scroll_offset = offset;
 
         let mut out = String::new();
         let mut used = 0;
-        for (g, w) in graphemes[offset..].iter().zip(&widths[offset..]) {
+        for (i, g) in graphemes.iter().enumerate().skip(offset) {
+            let w = span(i, i + 1);
             if used + w > max_cols {
                 break;
             }
             out.push_str(g);
             used += w;
         }
-        let rel_cursor = widths[offset..cursor_idx].iter().sum::<usize>().min(limit) as u16;
+        let rel_cursor = span(offset, cursor_idx).min(limit) as u16;
         (out, rel_cursor)
     }
 
@@ -434,4 +442,51 @@ mod tests {
         assert_eq!(ed.text(), "Żółw: ");
     }
 
+    #[test]
+    fn visible_slice_is_linear_for_huge_paste() {
+        let mut ed = LineEditor::new();
+        ed.insert_str(&"ab ".repeat(40_000)); // 120 tys. znaków w jednej wklejce
+        let started = std::time::Instant::now();
+        let (vis, col) = ed.visible_slice(40);
+        // Wynik: końcówka tekstu, kursor za ostatnim znakiem.
+        assert_eq!(vis.chars().count(), 39);
+        assert!(vis.ends_with("ab "));
+        assert_eq!(col, 39);
+        ed.home();
+        assert_eq!(ed.visible_slice(40), ("ab ".repeat(14)[..40].to_string(), 0));
+        // Wersja kwadratowa potrzebowała na to kilkunastu sekund (debug); liniowa ułamka sekundy.
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn insert_in_middle_of_cluster_snaps_cursor_forward() {
+        // Kursor między dwoma emoji; wstawiony ZWJ skleja je w jeden klaster, a kursor stoi w jego środku.
+        let mut ed = typed("👨👩");
+        ed.left();
+        ed.insert_str("\u{200D}");
+        assert_eq!(ed.text(), "👨\u{200D}👩");
+        ed.insert('x');
+        // Kursor został przesunięty za cały klaster, więc `x` nie rozrywa go.
+        assert_eq!(ed.text(), "👨\u{200D}👩x");
+        assert_eq!(ed.cursor_col(), 3);
+    }
+
+    #[test]
+    fn visible_slice_handles_wide_emoji_in_tiny_window() {
+        for text in ["😀", "a😀", "😀a", "😀😀"] {
+            for cols in 1..=2u16 {
+                let mut ed = typed(text);
+                for _ in 0..3 {
+                    let (vis, col) = ed.visible_slice(cols);
+                    assert!(UnicodeWidthStr::width(vis.as_str()) <= usize::from(cols), "{text:?}/{cols}: {vis:?}");
+                    assert!(col < cols, "{text:?}/{cols}: kursor {col}");
+                    ed.left();
+                }
+                ed.home();
+                let (vis, col) = ed.visible_slice(cols);
+                assert_eq!(col, 0);
+                assert!(UnicodeWidthStr::width(vis.as_str()) <= usize::from(cols));
+            }
+        }
+    }
 }

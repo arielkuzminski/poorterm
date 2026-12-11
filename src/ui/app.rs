@@ -151,8 +151,13 @@ impl App {
             return;
         }
         self.completer.reset();
-        self.editor.insert_str(&clean);
-        self.status.clear();
+        let (kept, truncated) = truncate_at_grapheme(&clean, crate::model::channel::MAX_SEND_BYTES);
+        self.editor.insert_str(kept);
+        self.status = if truncated {
+            format!("wklejka obcięta do {} B", crate::model::channel::MAX_SEND_BYTES)
+        } else {
+            String::new()
+        };
     }
 
     /// Błąd pobrania pełnego obrazka dla podglądu `key`; ignorowany, gdy podgląd już zamknięto
@@ -468,6 +473,21 @@ impl App {
     }
 }
 
+/// Obcina tekst do `max` bajtów na granicy grafemu (nigdy w środku znaku ani klastra emoji).
+fn truncate_at_grapheme(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let mut end = 0;
+    for g in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
+        if end + g.len() > max {
+            break;
+        }
+        end += g.len();
+    }
+    (&text[..end], true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,15 +780,52 @@ mod tests {
     fn paste_does_not_trigger_tab_completion_cycle() {
         let mut app = app_with(&[]);
         let t0 = Instant::now();
-        app.apply(&ServerEvent::Names { channel: "#pancernik".into(), entries: vec![("Kasia".into(), String::new())] }, t0);
+        let names = ["Kasia", "Kama"];
+        app.apply(
+            &ServerEvent::Names {
+                channel: "#pancernik".into(),
+                entries: names.iter().map(|n| ((*n).into(), String::new())).collect(),
+            },
+            t0,
+        );
         typing(&mut app, "ka", t0);
         app.on_key(key(KeyCode::Tab), t0, 20);
-        assert_eq!(app.editor.text(), "Kasia: ");
-        app.on_paste("zzz");
-        // Kolejny Tab nie kontynuuje starego cyklu (kursor i tak za wklejką).
-        assert_eq!(app.editor.text(), "Kasia: zzz");
+        let completed = app.editor.text();
+        assert!(completed == "Kasia: " || completed == "Kama: ", "{completed}");
+        // Wklejka na początku linii o tej samej długości co wstawka: kursor trafia dokładnie tam,
+        // gdzie stoi koniec ostatniego dopełnienia, więc bez resetu Tab kontynuowałby stary cykl.
+        // Kursor przesuwamy bezpośrednio w edytorze: klawisz (Home) sam zresetowałby dopełnianie.
+        app.editor.home();
+        let filler = "x".repeat(completed.len());
+        app.on_paste(&filler);
+        let before = app.editor.text();
+        assert_eq!(before, format!("{filler}{completed}"));
         app.on_key(key(KeyCode::Tab), t0, 20);
-        assert_eq!(app.editor.text(), "Kasia: zzz");
+        assert_eq!(app.editor.text(), before, "Tab po wklejce nie może podmienić tekstu starym cyklem");
+    }
+
+    #[test]
+    fn paste_is_truncated_at_grapheme_boundary_to_send_limit() {
+        use crate::model::channel::MAX_SEND_BYTES;
+        let mut app = app_with(&[]);
+        app.on_paste(&"a".repeat(MAX_SEND_BYTES + 500));
+        assert_eq!(app.editor.text().len(), MAX_SEND_BYTES);
+        assert!(app.status.contains("obcięta"), "{}", app.status);
+
+        // Wielobajtowe klastry: 4096 nie dzieli się przez 25 (rodzina emoji), więc cięcie musi cofnąć się do granicy.
+        let mut app = app_with(&[]);
+        let family = "👨\u{200D}👩\u{200D}👧"; // 18 B
+        app.on_paste(&family.repeat(400));
+        let text = app.editor.text();
+        assert!(text.len() <= MAX_SEND_BYTES);
+        assert_eq!(text.len() % family.len(), 0, "nie rozcięto klastra");
+        assert_eq!(text.len(), (MAX_SEND_BYTES / family.len()) * family.len());
+
+        // Wklejka w limicie przechodzi bez zmian i bez ostrzeżenia.
+        let mut app = app_with(&[]);
+        app.on_paste("żółw");
+        assert_eq!(app.editor.text(), "żółw");
+        assert!(app.status.is_empty());
     }
 
     #[test]
