@@ -9,6 +9,8 @@ pub const TIMELINE_CAP: usize = 2000;
 #[derive(Default)]
 pub struct Timeline {
     items: VecDeque<Message>,
+    /// Licznik zmian strukturalnych (dodanie, usunięcie, przycięcie, scalenie, dostęp mutujący).
+    changes: u64,
 }
 
 impl Timeline {
@@ -16,15 +18,30 @@ impl Timeline {
         Self::default()
     }
 
+    /// Znacznik zawartości osi czasu: zmienia się po każdej mutacji (także po przycięciu przy
+    /// limicie, gdy długość i `rev` wiadomości zostają te same) oraz po każdym `touch()` na
+    /// wiadomości, również pobranej przez `iter_mut`. Służy tylko do porównania z poprzednią
+    /// wartością (cache układu); nie jest ściśle monotoniczny po przepełnieniu licznika.
+    pub fn revision(&self) -> u64 {
+        let msg_revs = self.items.iter().fold(0u64, |acc, m| acc.wrapping_add(m.rev));
+        self.changes.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(msg_revs)
+    }
+
+    fn bump(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
+    }
+
     /// Dopisuje wiadomość na koniec; najstarsze ponad limit są usuwane.
     pub fn push(&mut self, m: Message) {
         self.items.push_back(m);
+        self.bump();
         self.trim();
     }
 
     fn trim(&mut self) {
         while self.items.len() > TIMELINE_CAP {
             self.items.pop_front();
+            self.bump();
         }
     }
 
@@ -44,6 +61,7 @@ impl Timeline {
         let mut v: Vec<Message> = std::mem::take(&mut self.items).into();
         v.sort_by_key(|m| m.time);
         self.items = v.into();
+        self.bump();
         self.trim();
     }
 
@@ -65,6 +83,9 @@ impl Timeline {
             fresh.drain(..drop_count);
         }
         let added = fresh.len();
+        if added > 0 {
+            self.bump();
+        }
         for m in fresh.into_iter().rev() {
             self.items.push_front(m);
         }
@@ -72,10 +93,12 @@ impl Timeline {
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Message> {
+        self.bump();
         self.items.iter_mut().find(|m| m.id.as_deref() == Some(id))
     }
 
     pub fn by_label_mut(&mut self, label: &str) -> Option<&mut Message> {
+        self.bump();
         self.items.iter_mut().find(|m| m.label.as_deref() == Some(label))
     }
 
@@ -87,6 +110,9 @@ impl Timeline {
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.items.len();
         self.items.retain(|m| m.id.as_deref() != Some(id));
+        if self.items.len() != before {
+            self.bump();
+        }
         self.items.len() != before
     }
 
@@ -94,6 +120,9 @@ impl Timeline {
     pub fn remove_nick(&mut self, nick: &str) -> usize {
         let before = self.items.len();
         self.items.retain(|m| m.nick != nick);
+        if self.items.len() != before {
+            self.bump();
+        }
         before - self.items.len()
     }
 
@@ -183,6 +212,59 @@ mod tests {
         assert_eq!(t.prepend_older(vec![msg("old", 1)]), 0);
         assert_eq!(t.len(), TIMELINE_CAP);
         assert_eq!(t.iter().last().and_then(|m| m.id.as_deref()), Some("m1999"));
+    }
+
+
+    #[test]
+    fn revision_changes_on_every_mutation() {
+        let mut t = Timeline::new();
+        let mut seen = vec![t.revision()];
+        let mut check = |t: &Timeline, what: &str| {
+            let r = t.revision();
+            assert!(!seen.contains(&r), "{what}: rewizja się nie zmieniła");
+            seen.push(r);
+        };
+        t.push(msg("a", 10));
+        check(&t, "push");
+        t.push(msg("b", 20));
+        check(&t, "push 2");
+        t.merge_history(vec![msg("c", 30)]);
+        check(&t, "merge_history");
+        t.prepend_older(vec![msg("0", 1)]);
+        check(&t, "prepend_older");
+        t.get_mut("a").unwrap().touch();
+        check(&t, "get_mut + touch");
+        for m in t.iter_mut() {
+            m.touch();
+        }
+        check(&t, "iter_mut + touch");
+        assert!(t.remove("c"));
+        check(&t, "remove");
+        t.remove_nick("n");
+        check(&t, "remove_nick");
+    }
+
+    #[test]
+    fn revision_changes_when_cap_trims_oldest() {
+        let mut t = Timeline::new();
+        for i in 0..TIMELINE_CAP {
+            let mut m = msg(&format!("m{i}"), i as i64);
+            m.rev = 0;
+            t.push(m);
+        }
+        let before = t.revision();
+        let mut m = msg("nowa", 99_999);
+        m.rev = 0;
+        t.push(m);
+        assert_eq!(t.len(), TIMELINE_CAP);
+        assert_ne!(t.revision(), before);
+    }
+
+    #[test]
+    fn revision_is_stable_without_mutation() {
+        let mut t = Timeline::new();
+        t.push(msg("a", 1));
+        assert_eq!(t.revision(), t.revision());
     }
 
     #[test]
