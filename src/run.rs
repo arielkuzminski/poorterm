@@ -290,7 +290,7 @@ fn event_loop(
         if quit || ctx.quit_error.is_some() {
             break;
         }
-        app.on_tick(Instant::now());
+        let _ = app.on_tick(Instant::now()); // TODO(faza2): wynik true => dirty = true
         if had_events {
             request_visible_images(app, images, ctx);
         }
