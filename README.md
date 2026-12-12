@@ -33,6 +33,7 @@ user = "TwojNick"
 protocol = "auto" # auto | kitty | iterm2 | sixel | halfblocks
 player = ["mpv", "{url}"] # opcjonalny zewnętrzny odtwarzacz (klawisz p)
 mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wymaga wtedy Shift/Option)
+sound = true # pipnięcie przy wzmiance, odpowiedzi do mnie i PW (ADR-0010); false wycisza
 # irc_log = "/sciezka/do/irc.log" # opcjonalny log IRC (maskuje hasła i tokeny, prawa 600)
 ```
 

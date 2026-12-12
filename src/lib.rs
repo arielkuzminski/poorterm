@@ -15,5 +15,6 @@ pub mod paths;
 pub mod poorchat;
 pub mod redact;
 pub mod run;
+pub mod sound;
 pub mod text;
 pub mod ui;

@@ -4,11 +4,10 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 
 ## Otwarte
 
-### Brak dźwięku przy wzmiance i odpowiedzi do mnie
-- **Oczekiwane:** jak w przeglądarce, czat pipczy, gdy ktoś oznaczy mój nick albo odpowie na moją wiadomość.
-- **Stan:** wykrywanie (`is_addressed_to`, `mentions_nick` w `src/ui/layout.rs`) i wizualne podświetlenie (`MENTION_BG` w `src/ui/chat_view.rs`) są w kodzie; **brak sygnału dźwiękowego**.
-- **Czego brakuje:** dokończenie [research 10](research/10-mentions-and-sound.md) (status „szkielet”) i osobny ADR (planowany 0010).
-- **Do ustalenia:** czy wystarczy dzwonek terminala (`\x07`), czy ma być dźwięk w stylu WWW.
+### Dźwięk przy wzmiance i odpowiedzi do mnie — wdrożony, do przetestowania
+- **Oczekiwane:** jak w przeglądarce, czat pipczy, gdy ktoś oznaczy mój nick, odpowie na moją wiadomość albo napisze prywatnie.
+- **Stan:** syntetyczny „pip” (`src/sound.rs`, [ADR-0010](adr/0010-notification-sound.md)) wdrożony bez zamknięcia [researchu 10](research/10-mentions-and-sound.md) (decyzja właściciela, 2026-12-12). Wymaga testu na żywo: karta w tle, linia `SETTINGS` z `sounds`.
+- **Wyłączenie:** `sound = false` w `config.toml`.
 
 ### Kodowanie UTF-8 na Windowsie
 - **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.

@@ -45,6 +45,8 @@ pub struct Config {
     pub channels: Vec<String>,
     /// Litera skrótu `Ctrl+<litera>` otwierającego okno kanałów (domyślnie `g`).
     pub picker_key: char,
+    /// Pipnięcie przy wzmiance i odpowiedzi do mnie (ADR-0010, domyślnie włączone).
+    pub sound: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -58,6 +60,7 @@ struct FileConfig {
     mouse: Option<bool>,
     channels: Option<Vec<String>>,
     picker_key: Option<String>,
+    sound: Option<bool>,
 }
 
 /// Składa konfigurację. `config_file` to zawartość `config.toml` (albo `None`).
@@ -106,6 +109,7 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
         mouse: file.mouse.unwrap_or(false),
         channels,
         picker_key,
+        sound: file.sound.unwrap_or(true),
     })
 }
 

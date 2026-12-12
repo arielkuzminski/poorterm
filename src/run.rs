@@ -41,6 +41,8 @@ use crate::{
         pool::{Pool, Priority},
     },
     opener, paths,
+    poorchat::decoder::ServerEvent,
+    sound::{self, Pip},
     ui::{
         self,
         app::{Action, App, Mode},
@@ -150,6 +152,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         player: config.player,
         term_size: (80, 24),
         quit_error: None,
+        pip: config.sound.then(|| Pip::new(&paths::state_dir())),
     };
 
     let mut terminal = ratatui::init();
@@ -212,6 +215,8 @@ struct Ctx {
     player: Option<Vec<String>>,
     term_size: (u16, u16),
     quit_error: Option<String>,
+    /// Pipnięcie przy wzmiance (ADR-0010); `None`, gdy wyłączone w konfiguracji.
+    pip: Option<Pip>,
 }
 
 fn visible_anim_delay(
@@ -505,7 +510,14 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
             }
             ctx.ready_once = true;
         }
-        NetEvent::Server(ev) => app.apply(&ev, now),
+        NetEvent::Server(ev) => {
+            if let (ServerEvent::Message(line), Some(pip)) = (&ev, ctx.pip.as_mut())
+                && sound::is_pip_event(line, &app.channel.my_nick, chrono::Utc::now())
+            {
+                pip.ring(now);
+            }
+            app.apply(&ev, now);
+        }
         // Tylko jawne odrzucenie przez serwer kasuje token; timeout (`AuthTimeout`) go zachowuje.
         NetEvent::AuthFailed => {
             let msg = if ctx.token.is_some() {
