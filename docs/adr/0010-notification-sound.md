@@ -1,6 +1,6 @@
 # ADR-0010: Dźwięk powiadomienia przy wzmiance i odpowiedzi do mnie
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-12)
 - **Data:** 2026-12-12
 - **Powiązany research:** [10 — wzmianki, odpowiedzi do mnie i dźwięk](../research/10-mentions-and-sound.md), [02 — odpowiedzi](../research/02-replies.md)
 
@@ -21,7 +21,7 @@
 - Działa bez konfiguracji w typowych terminalach.
 - Wyciszenie możliwe w konfiguracji.
 
-## Decyzja (propozycja, do akceptacji)
+## Decyzja (zaakceptowana 2026-12-12)
 Opcja **2 z BEL jako awaryjnym**:
 - Sygnał: syntetyczny „pip” generowany w kodzie. Jeśli odtwarzacz systemowy nie jest dostępny albo zwróci błąd, wysyłany jest BEL.
 - Zdarzenia (zgodnie z WWW): wzmianka mojego nicka, odpowiedź na moją wiadomość, wiadomość prywatna od kogoś. Wiadomości własne i zwykłe wiadomości na kanale nie dzwonią.
