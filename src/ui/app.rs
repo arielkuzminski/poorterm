@@ -239,7 +239,11 @@ impl App {
         // AltGr na Windows to Ctrl+Alt: traktujemy jak zwykłe wpisywanie znaku, nie skrót Ctrl.
         let altgr = key.modifiers.contains(KeyModifiers::CONTROL) && alt;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !altgr;
-        if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+        if self.completer.is_open() {
+            if let Some(actions) = self.popup_key(key, ctrl, altgr) {
+                return actions;
+            }
+        } else if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             self.completer.reset();
         }
         match key.code {
@@ -271,9 +275,7 @@ impl App {
             KeyCode::PageUp => return self.scroll_page(-(i32::from(self.view_height))),
             KeyCode::PageDown => return self.scroll_page(i32::from(self.view_height)),
             KeyCode::Tab | KeyCode::BackTab => {
-                let mut candidates: Vec<String> =
-                    self.channel.nicks_by_activity().into_iter().map(str::to_string).collect();
-                candidates.extend(self.channel.emotes.names().into_iter().map(str::to_string));
+                let candidates = self.completion_candidates();
                 let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
                 self.completer.complete(&mut self.editor, &refs, key.code == KeyCode::Tab);
             }
@@ -291,6 +293,51 @@ impl App {
             self.ensure_selected_visible(&key);
             self.mode = Mode::Select { msg_id: key };
         }
+    }
+
+    /// Nicki (wg aktywności) i emotki, z których Tab wybiera podpowiedź.
+    fn completion_candidates(&self) -> Vec<String> {
+        let mut candidates: Vec<String> =
+            self.channel.nicks_by_activity().into_iter().map(str::to_string).collect();
+        candidates.extend(self.channel.emotes.names().into_iter().map(str::to_string));
+        candidates
+    }
+
+    /// Klawisze przy otwartej liście podpowiedzi. `None` = lista się zamyka, a klawisz idzie dalej normalnie.
+    fn popup_key(&mut self, key: KeyEvent, ctrl: bool, altgr: bool) -> Option<Vec<Action>> {
+        let plain_char = matches!(key.code, KeyCode::Char(_)) && (altgr || !ctrl);
+        match key.code {
+            KeyCode::Enter => {
+                self.completer.accept(&mut self.editor);
+            }
+            KeyCode::Esc => self.completer.reset(),
+            KeyCode::Tab | KeyCode::Down | KeyCode::BackTab | KeyCode::Up => {
+                let candidates = self.completion_candidates();
+                let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+                let forward = matches!(key.code, KeyCode::Tab | KeyCode::Down);
+                self.completer.complete(&mut self.editor, &refs, forward);
+            }
+            KeyCode::Backspace => {
+                self.editor.backspace();
+                self.refresh_popup();
+            }
+            KeyCode::Char(c) if plain_char => {
+                self.editor.insert(c);
+                self.status.clear();
+                self.refresh_popup();
+            }
+            _ => {
+                self.completer.reset();
+                return None;
+            }
+        }
+        Some(Vec::new())
+    }
+
+    fn refresh_popup(&mut self) {
+        let candidates = self.completion_candidates();
+        let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        self.completer.refresh(&self.editor, &refs);
     }
 
     fn submit(&mut self, now: Instant) -> Vec<Action> {
@@ -883,6 +930,42 @@ mod tests {
     }
 
     #[test]
+    fn completion_list_keys_move_accept_and_close() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        let names = ["VR4Y", "VR4", "Kasia"];
+        app.apply(
+            &ServerEvent::Names {
+                channel: "#pancernik".into(),
+                entries: names.iter().map(|n| ((*n).into(), String::new())).collect(),
+            },
+            t0,
+        );
+        typing(&mut app, "VR", t0);
+        app.on_key(key(KeyCode::Tab), t0, 20);
+        assert!(app.completer.is_open());
+        assert_eq!(app.editor.text(), "VR", "lista nie wstawia od razu");
+        app.on_key(key(KeyCode::Down), t0, 20);
+        assert_eq!(app.completer.popup().map(|(_, i)| i), Some(1));
+        app.on_key(key(KeyCode::Enter), t0, 20);
+        // Kolejność: aktywność, potem alfabetycznie — więc `VR4` przed `VR4Y`; Down wybiera `VR4Y`.
+        assert_eq!(app.editor.text(), "VR4Y: ");
+        assert!(!app.completer.is_open());
+        // Jedno dopasowanie („Ka” → Kasia) uzupełnia od razu, bez listy.
+        typing(&mut app, "Ka", t0);
+        app.on_key(key(KeyCode::Tab), t0, 20);
+        assert_eq!(app.editor.text(), "VR4Y: Kasia ");
+        assert!(!app.completer.is_open());
+        // Esc przy otwartej liście zamyka ją i nie zmienia trybu.
+        typing(&mut app, "V", t0);
+        app.on_key(key(KeyCode::Tab), t0, 20);
+        assert!(app.completer.is_open());
+        app.on_key(key(KeyCode::Esc), t0, 20);
+        assert!(!app.completer.is_open());
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
     fn paste_does_not_trigger_tab_completion_cycle() {
         let mut app = app_with(&[]);
         let t0 = Instant::now();
@@ -895,7 +978,9 @@ mod tests {
             t0,
         );
         typing(&mut app, "ka", t0);
+        // Dwa dopasowania: Tab otwiera listę, Enter wstawia zaznaczonego.
         app.on_key(key(KeyCode::Tab), t0, 20);
+        app.on_key(key(KeyCode::Enter), t0, 20);
         let completed = app.editor.text();
         assert!(completed == "Kasia: " || completed == "Kama: ", "{completed}");
         // Wklejka na początku linii o tej samej długości co wstawka: kursor trafia dokładnie tam,

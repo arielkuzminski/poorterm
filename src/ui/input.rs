@@ -198,66 +198,104 @@ impl LineEditor {
     }
 }
 
+/// Lista podpowiedzi nad polem (gdy pasuje więcej niż jeden kandydat).
 #[derive(Debug)]
-struct Active {
+struct Popup {
+    /// Początek przedrostka w polu (indeks bajtu); przedrostek zostaje w polu do momentu wyboru.
     start: usize,
     matches: Vec<String>,
     idx: usize,
-    inserted_len: usize,
 }
 
 #[derive(Default, Debug)]
 pub struct Completer {
-    active: Option<Active>,
+    popup: Option<Popup>,
 }
 
 impl Completer {
     pub fn reset(&mut self) {
-        self.active = None;
+        self.popup = None;
     }
 
-    /// Tab (`forward`) / Shift+Tab. Kolejne naciśnięcia krążą po dopasowaniach.
+    pub fn is_open(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    /// Kandydaci i indeks zaznaczonego, gdy lista jest otwarta.
+    pub fn popup(&self) -> Option<(&[String], usize)> {
+        self.popup.as_ref().map(|p| (p.matches.as_slice(), p.idx))
+    }
+
+    /// Tab (`forward`) / Shift+Tab. Jedno dopasowanie uzupełnia od razu; kilka otwiera listę
+    /// (bez wstawiania), a kolejne Tab/Shift+Tab przesuwają zaznaczenie.
     /// Nick na początku linii dostaje `: `, w środku — spację. Prefiks bez rozróżniania wielkości liter.
     pub fn complete(&mut self, ed: &mut LineEditor, candidates: &[&str], forward: bool) {
-        // Kontynuacja cyklu: kursor wciąż stoi za ostatnią wstawką.
-        if let Some(act) = self.active.as_mut()
-            && ed.cursor() == act.start + act.inserted_len
-            && !act.matches.is_empty()
-        {
-            let n = act.matches.len();
-            act.idx = if forward { (act.idx + 1) % n } else { (act.idx + n - 1) % n };
-            let suffix = if act.start == 0 { ": " } else { " " };
-            let with = format!("{}{suffix}", act.matches[act.idx]);
-            let start = act.start;
-            let end = start + act.inserted_len;
-            act.inserted_len = with.len();
-            ed.replace(start, end, &with);
+        if let Some(p) = self.popup.as_mut() {
+            p.idx = step(p.idx, p.matches.len(), forward);
             return;
         }
-        self.active = None;
-
         let start = ed.word_start();
         let prefix = ed.text[start..ed.cursor()].to_string();
         if prefix.is_empty() {
             return;
         }
-        let lower_prefix = prefix.to_lowercase();
-        let matches: Vec<String> = candidates
-            .iter()
-            .filter(|c| **c != prefix && c.to_lowercase().starts_with(&lower_prefix))
-            .map(|c| (*c).to_string())
-            .collect();
-        if matches.is_empty() {
+        let matches = matching(&prefix, candidates);
+        match matches.len() {
+            0 => {}
+            1 => insert_name(ed, start, &matches[0]),
+            n => {
+                let idx = if forward { 0 } else { n - 1 };
+                self.popup = Some(Popup { start, matches, idx });
+            }
+        }
+    }
+
+    /// Enter przy otwartej liście: wstawia zaznaczonego kandydata i zamyka listę.
+    /// Zwraca `false`, gdy listy nie ma (wtedy Enter wysyła wiadomość).
+    pub fn accept(&mut self, ed: &mut LineEditor) -> bool {
+        let Some(p) = self.popup.take() else {
+            return false;
+        };
+        insert_name(ed, p.start, &p.matches[p.idx]);
+        true
+    }
+
+    /// Po wpisaniu znaku przy otwartej liście przelicza dopasowania. Gdy nic nie pasuje albo
+    /// przedrostek przestał być jednym słowem, lista się zamyka.
+    pub fn refresh(&mut self, ed: &LineEditor, candidates: &[&str]) {
+        let Some(p) = self.popup.as_ref() else {
+            return;
+        };
+        let start = ed.word_start();
+        let prefix = ed.text[start..ed.cursor()].to_string();
+        if start != p.start || prefix.is_empty() {
+            self.popup = None;
             return;
         }
-        let idx = if forward { 0 } else { matches.len() - 1 };
-        let suffix = if start == 0 { ": " } else { " " };
-        let with = format!("{}{suffix}", matches[idx]);
-        let end = ed.cursor();
-        let inserted_len = with.len();
-        ed.replace(start, end, &with);
-        self.active = Some(Active { start, matches, idx, inserted_len });
+        let matches = matching(&prefix, candidates);
+        self.popup = if matches.is_empty() { None } else { Some(Popup { start, matches, idx: 0 }) };
     }
+}
+
+fn step(idx: usize, len: usize, forward: bool) -> usize {
+    if forward { (idx + 1) % len } else { (idx + len - 1) % len }
+}
+
+/// Kandydaci zaczynający się od `prefix` (bez rozróżniania wielkości liter); identyczny też się liczy.
+fn matching(prefix: &str, candidates: &[&str]) -> Vec<String> {
+    let lower = prefix.to_lowercase();
+    candidates
+        .iter()
+        .filter(|c| c.to_lowercase().starts_with(&lower))
+        .map(|c| (*c).to_string())
+        .collect()
+}
+
+/// Zamienia przedrostek od `start` do kursora na `name`, dopisując `: ` na początku linii albo spację.
+fn insert_name(ed: &mut LineEditor, start: usize, name: &str) {
+    let suffix = if start == 0 { ": " } else { " " };
+    let end = ed.cursor();
+    ed.replace(start, end, &format!("{name}{suffix}"));
 }
 
 #[cfg(test)]
@@ -295,27 +333,56 @@ mod tests {
     }
 
     #[test]
-    fn tab_completes_nick_with_colon_at_start() {
+    fn tab_with_several_matches_opens_list_then_enter_inserts() {
         let mut ed = typed("Kas");
         let mut c = Completer::default();
         c.complete(&mut ed, &["Kasztan", "kasia"], true);
+        // Kilka dopasowań: pole nie zmienia się, lista jest otwarta na pierwszym.
+        assert_eq!(ed.text(), "Kas");
+        assert_eq!(c.popup(), Some((&["Kasztan".to_string(), "kasia".to_string()][..], 0)));
+        assert!(c.accept(&mut ed));
         assert_eq!(ed.text(), "Kasztan: ");
+        assert!(!c.is_open());
     }
 
     #[test]
-    fn tab_cycles_and_shift_tab_back() {
+    fn tab_moves_highlight_in_list_and_shift_tab_back() {
         let mut ed = typed("ka");
         let mut c = Completer::default();
         let names = ["kasia", "kaja", "kamil"];
         c.complete(&mut ed, &names, true);
-        assert_eq!(ed.text(), "kasia: ");
-        // Kursor stoi za wstawką, więc kolejny Tab idzie dalej.
         c.complete(&mut ed, &names, true);
-        assert_eq!(ed.text(), "kaja: ");
+        assert_eq!(c.popup().map(|(_, i)| i), Some(1));
         c.complete(&mut ed, &names, false);
-        assert_eq!(ed.text(), "kasia: ");
+        assert_eq!(c.popup().map(|(_, i)| i), Some(0));
         c.complete(&mut ed, &names, false);
+        assert!(c.accept(&mut ed));
         assert_eq!(ed.text(), "kamil: ");
+    }
+
+    #[test]
+    fn typing_narrows_list_and_closes_when_nothing_matches() {
+        let mut ed = typed("V");
+        let mut c = Completer::default();
+        let names = ["VR4Y", "VR4", "VRX", "Kasia"];
+        c.complete(&mut ed, &names, true);
+        assert_eq!(c.popup().map(|(m, _)| m.len()), Some(3));
+        ed.insert('R');
+        ed.insert('4');
+        c.refresh(&ed, &names);
+        assert_eq!(c.popup().map(|(m, _)| m.to_vec()), Some(vec!["VR4Y".to_string(), "VR4".to_string()]));
+        ed.insert('Z');
+        c.refresh(&ed, &names);
+        assert!(!c.is_open());
+    }
+
+    #[test]
+    fn single_match_completes_immediately() {
+        let mut ed = typed("Kas");
+        let mut c = Completer::default();
+        c.complete(&mut ed, &["Kasztan", "Piotr"], true);
+        assert_eq!(ed.text(), "Kasztan: ");
+        assert!(!c.is_open());
     }
 
     #[test]
@@ -438,7 +505,7 @@ mod tests {
         assert_eq!(ed.text(), "Kasia: ");
         let mut ed = typed("żó");
         c.reset();
-        c.complete(&mut ed, &["Żółw"], true);
+        c.complete(&mut ed, &["Żółw", "Żaba"], true);
         assert_eq!(ed.text(), "Żółw: ");
     }
 

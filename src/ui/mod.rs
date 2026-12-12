@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
-    style::{Color, Style},
-    widgets::Paragraph,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::Line,
+    widgets::{Clear, Paragraph},
 };
 
 use app::{App, Mode};
@@ -72,4 +73,39 @@ pub fn draw(
     frame.render_widget(Paragraph::new(format!("› {visible}")), input);
     let cursor_x = input.x + 2 + cursor_rel;
     frame.set_cursor_position((cursor_x.min(input.x + input.width.saturating_sub(1)), input.y));
+    if let Some((matches, idx)) = app.completer.popup() {
+        render_completion_popup(frame, input, matches, idx);
+    }
+}
+
+/// Maksymalna liczba pozycji widocznych naraz na liście podpowiedzi.
+const POPUP_MAX_ROWS: usize = 10;
+
+/// Lista podpowiedzi nad polem wpisywania; zaznaczony kandydat jest odwrócony, a długa lista przewijana.
+fn render_completion_popup(frame: &mut Frame, input: Rect, matches: &[String], idx: usize) {
+    let rows = matches.len().min(POPUP_MAX_ROWS);
+    let height = u16::try_from(rows).unwrap_or(u16::MAX).min(input.y);
+    if height == 0 {
+        return;
+    }
+    let widest = matches.iter().map(|m| m.chars().count()).max().unwrap_or(0);
+    let width = u16::try_from(widest + 4).unwrap_or(u16::MAX).min(input.width);
+    let area = Rect::new(input.x, input.y - height, width, height);
+    let first = if idx < rows { 0 } else { idx + 1 - rows };
+    let lines: Vec<Line> = matches
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(rows)
+        .map(|(i, m)| {
+            let style = if i == idx {
+                Style::default().bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().bg(Color::DarkGray).fg(Color::White)
+            };
+            Line::from(format!(" {m} ")).style(style)
+        })
+        .collect();
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines), area);
 }
