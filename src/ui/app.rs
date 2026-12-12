@@ -328,16 +328,24 @@ impl App {
     fn scroll_page(&mut self, delta: i32) -> Vec<Action> {
         let height = self.view_height;
         let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
-        let range = visible_range(&self.scroll, rows, height);
-        let at_top = range.start == 0 && delta < 0;
         self.scroll = scroll_by(&self.scroll, rows, delta, height);
         if self.scroll == Scroll::Bottom {
             self.new_since_scroll = 0;
         }
-        if at_top && !self.older_loading && self.channel.timeline.oldest_id().is_some() {
-            return vec![Action::LoadOlder];
+        // Doczytujemy historię, gdy widok jest na pierwszej stronie od góry, a nie dopiero po dojściu do samego końca.
+        let near_top = visible_range(&self.scroll, rows, height).start <= usize::from(height);
+        if delta < 0 && near_top {
+            return self.request_older();
         }
         Vec::new()
+    }
+
+    /// Prosi o starszą stronę historii, o ile poprzednia prośba jeszcze trwa lub nie ma czego doczytać.
+    fn request_older(&self) -> Vec<Action> {
+        if self.older_loading || self.channel.timeline.oldest_id().is_none() {
+            return Vec::new();
+        }
+        vec![Action::LoadOlder]
     }
 
     fn select_key(&mut self, key: KeyEvent, msg_id: &str) -> Vec<Action> {
@@ -356,8 +364,13 @@ impl App {
                     let next = keys[p - 1].clone();
                     self.ensure_selected_visible(&next);
                     self.mode = Mode::Select { msg_id: next };
+                } else if pos == Some(0) {
+                    // Na pierwszej wiadomości `↑` sięga po starszą historię.
+                    return self.request_older();
                 }
             }
+            KeyCode::PageUp => return self.scroll_page(-i32::from(self.view_height)),
+            KeyCode::PageDown => return self.scroll_page(i32::from(self.view_height)),
             KeyCode::Down | KeyCode::Char('j') => {
                 if let Some(p) = pos {
                     if p + 1 < keys.len() {
@@ -631,6 +644,42 @@ mod tests {
         app.scroll = Scroll::Anchored { msg_id: "m0".into(), row_offset: 0 };
         let actions = app.on_key(key(KeyCode::PageUp), Instant::now(), 2);
         assert_eq!(actions, vec![Action::LoadOlder]);
+    }
+
+    #[test]
+    fn pgup_near_top_requests_older_before_reaching_it() {
+        let lines: Vec<String> = (0..8).map(|i| format!("@msgid=m{i} :n!u@h PRIVMSG #pancernik :t{i}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut app = app_with(&refs);
+        app.view_height = 2;
+        app.scroll = Scroll::Anchored { msg_id: "m4".into(), row_offset: 0 };
+        // Start z wiersza 4 na 2: po przewinięciu start = 2 (≤ wysokość), więc już doczytujemy.
+        let actions = app.on_key(key(KeyCode::PageUp), Instant::now(), 2);
+        assert_eq!(actions, vec![Action::LoadOlder]);
+    }
+
+    #[test]
+    fn pgup_in_select_mode_scrolls_and_keeps_selection() {
+        let lines: Vec<String> = (0..8).map(|i| format!("@msgid=m{i} :n!u@h PRIVMSG #pancernik :t{i}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut app = app_with(&refs);
+        app.view_height = 2;
+        app.mode = Mode::Select { msg_id: "m7".into() };
+        let before = app.scroll.clone();
+        let actions = app.on_key(key(KeyCode::PageUp), Instant::now(), 2);
+        assert!(actions.is_empty());
+        assert_ne!(app.scroll, before);
+        assert_eq!(app.mode, Mode::Select { msg_id: "m7".into() });
+    }
+
+    #[test]
+    fn up_on_first_message_requests_older() {
+        let mut app = app_with(&["@msgid=m0 :n!u@h PRIVMSG #pancernik :t0", "@msgid=m1 :n!u@h PRIVMSG #pancernik :t1"]);
+        app.view_height = 2;
+        app.mode = Mode::Select { msg_id: "m0".into() };
+        let actions = app.on_key(key(KeyCode::Up), Instant::now(), 2);
+        assert_eq!(actions, vec![Action::LoadOlder]);
+        assert_eq!(app.mode, Mode::Select { msg_id: "m0".into() });
     }
 
     #[test]
