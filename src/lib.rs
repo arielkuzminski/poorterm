@@ -1,6 +1,7 @@
 //! poorterm — terminalowy klient Poorchata (logika; `main.rs` tylko uruchamia `run`).
 
 pub mod api;
+pub mod channel_memory;
 pub mod auth;
 pub mod config;
 pub mod emotes;

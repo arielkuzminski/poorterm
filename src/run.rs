@@ -130,7 +130,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let channel = Channel::new(config.channel.clone());
     let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images };
     let mut app = App::new(channel, opts);
-    app.choices = config.channels.clone();
+    let remembered = crate::channel_memory::load(&crate::channel_memory::path());
+    app.choices = crate::channel_memory::merge(&config.channels, &remembered);
     app.picker_key = config.picker_key;
     if let Some(warning) = startup_warning {
         app.status = warning;
@@ -423,7 +424,13 @@ fn handle_action(
         Action::SendLine(line) => send_lines(irc, &[line], app),
         Action::Quit => return true,
         Action::SwitchChannel(name) => {
+            let known = app.choices.len();
             let prev = app.enter_channel(&name);
+            if app.choices.len() != known
+                && let Err(e) = crate::channel_memory::save(&crate::channel_memory::path(), &app.choices)
+            {
+                app.status = format!("{} (nie zapisano listy kanałów: {e})", app.status);
+            }
             if let Err(e) = irc.switch_channel(&prev, &name) {
                 app.status = format!("zmiana kanału: {e}");
             }
