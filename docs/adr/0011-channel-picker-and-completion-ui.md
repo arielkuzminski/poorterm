@@ -28,7 +28,7 @@ Research 11: brak REST-owej listy wszystkich kanałów w kliencie WWW; źródłe
 
 ## Decyzja (propozycja, wymaga akceptacji)
 - **Przełączanie kanału:** `/join #kanał` oraz okno kanałów pod skrótem. Skrót **do ustalenia po testach**: kandydat `Ctrl+K`; `Ctrl+J` odrzucony, dopóki nie sprawdzimy, czy nie przychodzi jako `Enter`.
-- **Lista kanałów:** źródło do potwierdzenia w research 11 (IRC `LIST` albo inny endpoint). Bez potwierdzonego źródła okno pokazuje tylko kanały zapamiętane z poprzednich sesji i bieżący.
+- **Lista kanałów:** serwer nie ma listy zbiorczej (research 11: IRC `LIST` → 421, REST bez indeksu). Okno pokazuje: kanały z `channels = [...]` w `config.toml`, zapamiętane z poprzednich sesji i bieżący; `/join #kanał` dodatkowo sprawdza nazwę przez `GET /api/channels?name=`.
 - **Podpowiedzi nicków przy Tab:**
   - jeden kandydat → uzupełnienie jak dziś,
   - wiele kandydatów → popup nad polem; `↑`/`↓` lub `Tab` wybiera, `Enter` zatwierdza, `Esc` zamyka; dalsze pisanie zawęża listę,

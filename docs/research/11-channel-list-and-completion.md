@@ -1,6 +1,6 @@
 # 11 — Lista kanałów i podpowiedzi nicków
 
-**Status:** w toku (2026-12-12)
+**Status:** zakończony (2026-12-12), z pytaniem otwartym o źródło listy
 
 ## Cel
 Okno wyboru kanału (skrót + komenda `/join`) z listą dostępnych kanałów oraz wybór z wielu podpowiedzi nicków przy Tab.
@@ -37,8 +37,18 @@ Okno wyboru kanału (skrót + komenda `/join`) z listą dostępnych kanałów or
 - Potwierdzone źródło listy wszystkich kanałów (endpoint REST albo IRC `LIST`) z przykładową odpowiedzią.
 - Odpowiedzi na pytania 3–5 wpisane tutaj i uwzględnione w [ADR-0011](../adr/0011-channel-picker-and-completion-ui.md).
 
-## Wyniki
-Brak endpointu REST z listą wszystkich kanałów w zbadanym kliencie WWW. Dalszy wybór źródła zależy od testu `LIST`.
+## Wyniki (2026-12-12)
+- **IRC `LIST` nie istnieje na tym serwerze.** Test na koncie użytkownika (tylko odczyt, bez `JOIN`/`PRIVMSG`):
+  serwer `dalmatian.poorchat.net`, `PoorIRCd 1.0.0`, odpowiedź `421 LIST Unknown command`. Brak `322`/`323`.
+  Log bez tokena (`AUTHORIZATION ***`).
+- **REST:** `GET /api/channels/<id>` zwraca pojedynczy kanał (np. `24` → `pancernik`, `20` → `biedaczattv`). Lista zbiorcza nie istnieje;
+  `GET /api/channels?name=<nazwa>` to wyszukiwanie dokładne.
+- **Strona `https://poorchat.net/channels/`** zwraca 403 bez przeglądarki (nie ma indeksu kanałów do odczytu z terminala).
+- Wniosek: serwer **nie udostępnia listy wszystkich kanałów**. Źródła w praktyce to: lista ustawiona przez użytkownika
+  (np. `channels = [...]` w `config.toml`), kanały zapamiętane z poprzednich sesji, bieżący kanał oraz ręczne `/join` po nazwie
+  (walidowane przez `GET /api/channels?name=`).
+- Pytanie otwarte 1 jest zamknięte negatywnie: `LIST` nie działa. Pytania 2 i 3 tracą sens bez źródła listy.
+
 
 ## Wpływ na ADR
 [ADR-0011](../adr/0011-channel-picker-and-completion-ui.md) (Proposed).
