@@ -9,12 +9,14 @@
 [![Testy](https://img.shields.io/badge/testy-338%20przechodzi-brightgreen)](#-rozwój)
 [![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
 [![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
+[![Wydanie](https://img.shields.io/github/v/release/arielkuzminski/poorterm?include_prereleases&label=wydanie)](https://github.com/arielkuzminski/poorterm/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/arielkuzminski/poorterm/ci.yml?branch=main&label=CI)](https://github.com/arielkuzminski/poorterm/actions/workflows/ci.yml)
 [![Ostatni commit](https://img.shields.io/github/last-commit/arielkuzminski/poorterm?label=ostatni%20commit)](https://github.com/arielkuzminski/poorterm/commits/main)
 [![Gwiazdki](https://img.shields.io/github/stars/arielkuzminski/poorterm?style=flat&label=gwiazdki)](https://github.com/arielkuzminski/poorterm/stargazers)
 
 **Czat [Poorchat](https://poorchat.net) bez przeglądarki — z emotkami, miniaturami i odpowiedziami z cytatem, w kilkudziesięciu MB RAM.**
 
-[Szybki start](#-szybki-start) · [Funkcje](#-funkcje) · [Skróty](#-skróty-klawiszowe) · [Konfiguracja](#-konfiguracja) · [Tutorial](docs/tutorial.md) · [Dokumentacja](#-dokumentacja)
+[Pobierz](#-pobierz-gotowy-program) · [Szybki start](#-szybki-start-ze-źródeł) · [Funkcje](#-funkcje) · [Skróty](#-skróty-klawiszowe) · [Konfiguracja](#-konfiguracja) · [Tutorial](docs/tutorial.md) · [Dokumentacja](#-dokumentacja)
 
 </div>
 
@@ -65,7 +67,29 @@
 
 Zgłoszenia z innych terminali są mile widziane (podaj nazwę terminala i `--protocol`).
 
-## 🚀 Szybki start
+## 📦 Pobierz gotowy program
+
+Gotowe pliki (bez instalowania Rusta) są w [Releases](https://github.com/arielkuzminski/poorterm/releases/latest):
+
+| System | Plik |
+|---|---|
+| Linux x86_64 | `poorterm-<wersja>-linux-x86_64.tar.gz` |
+| Linux ARM64 | `poorterm-<wersja>-linux-arm64.tar.gz` |
+| macOS Apple Silicon | `poorterm-<wersja>-macos-arm64.tar.gz` |
+| macOS Intel | `poorterm-<wersja>-macos-x86_64.tar.gz` |
+| Windows x86_64 | `poorterm-<wersja>-windows-x86_64.zip` |
+
+```bash
+tar xzf poorterm-*-linux-x86_64.tar.gz          # Linux / macOS
+./poorterm-*/poorterm '#pancernik'
+sha256sum -c --ignore-missing SHA256SUMS        # opcjonalnie: sprawdzenie sumy (macOS: shasum -a 256 -c)
+```
+
+- **macOS:** program nie jest podpisany ani notaryzowany, więc system może go zablokować. Jednorazowo: `xattr -d com.apple.quarantine ./poorterm-*/poorterm`.
+- **Windows:** niepodpisany `.exe` może wywołać ostrzeżenie SmartScreen („Więcej informacji” → „Uruchom mimo to”). Zalecany Windows Terminal. Natywny Windows nie był sprawdzony na żywo.
+- Wydania powstają automatycznie w GitHub Actions po wypchnięciu tagu `v*` ([`release.yml`](.github/workflows/release.yml)).
+
+## 🚀 Szybki start (ze źródeł)
 
 ```bash
 git clone https://github.com/arielkuzminski/poorterm.git
