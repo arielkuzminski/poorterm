@@ -14,7 +14,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph},
 };
 
 use app::{App, Mode};
@@ -76,6 +76,51 @@ pub fn draw(
     if let Some((matches, idx)) = app.completer.popup() {
         render_completion_popup(frame, input, matches, idx);
     }
+    if let Mode::Channels { filter, idx } = app.mode.clone() {
+        let options = app.channel_options(&filter);
+        render_channel_picker(frame, chat, &filter, &options, idx, &app.channel.name);
+    }
+}
+
+/// Okno wyboru kanału nad czatem: filtr u góry, lista z zaznaczeniem, bieżący kanał oznaczony `●`.
+fn render_channel_picker(frame: &mut Frame, area: Rect, filter: &str, options: &[String], idx: usize, current: &str) {
+    let width = area.width.min(48);
+    let rows = options.len().clamp(1, POPUP_MAX_ROWS);
+    let height = area.height.min(u16::try_from(rows).unwrap_or(1) + 3);
+    if width < 4 || height < 4 {
+        return;
+    }
+    let rect = Rect::new(area.x + (area.width - width) / 2, area.y + 1.min(area.height - height), width, height);
+    let block = Block::bordered().title(" Kanały · Enter przejdź · Esc zamknij ");
+    let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(
+        Paragraph::new(format!("filtr: {filter}")).style(Style::default().fg(Color::Yellow)),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    let list = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
+    let first = if idx < list.height as usize { 0 } else { idx + 1 - list.height as usize };
+    let lines: Vec<Line> = if options.is_empty() {
+        vec![Line::from(" brak pasujących kanałów (wpisz pełną nazwę i Enter)")]
+    } else {
+        options
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(list.height as usize)
+            .map(|(i, name)| {
+                let mark = if name.eq_ignore_ascii_case(current) { "● " } else { "  " };
+                let style = if i == idx {
+                    Style::default().bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                Line::from(format!("{mark}{name}")).style(style)
+            })
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(lines), list);
 }
 
 /// Maksymalna liczba pozycji widocznych naraz na liście podpowiedzi.

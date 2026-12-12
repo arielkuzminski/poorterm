@@ -1,6 +1,6 @@
 //! Stan aplikacji i obsługa klawiszy: tryb zwykły, wybór wiadomości i podgląd.
 
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -23,6 +23,8 @@ pub enum Mode {
     /// Duży podgląd obrazka: klucz wiadomości, adres obrazka, strona do otwarcia i ewentualny
     /// błąd pobrania (pokazywany zamiast „ładowanie…").
     Preview { key: String, image_url: String, open_url: Option<String>, error: Option<String> },
+    /// Okno wyboru kanału (`Ctrl+K`): wpisany filtr i zaznaczona pozycja listy.
+    Channels { filter: String, idx: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +36,8 @@ pub enum Action {
     LoadOlder,
     FetchFull { key: String, url: String },
     Redraw,
+    /// Przejście na inny kanał (IRC PART/JOIN i pobranie danych nowego kanału).
+    SwitchChannel(String),
 }
 
 pub struct App {
@@ -51,6 +55,25 @@ pub struct App {
     pub connection: String,
     pub older_loading: bool,
     pub new_since_scroll: usize,
+    /// Bufory kanałów, które nie są teraz widoczne (klucz: nazwa małymi literami).
+    pub parked: HashMap<String, Channel>,
+    /// Kanały do wyboru w oknie kanałów: z `config.toml` oraz otwarte w tej sesji.
+    pub choices: Vec<String>,
+}
+
+/// Argument komendy `/join` (`None`, gdy wiersz nie jest `/join`). Pusty oznacza samo `/join`.
+fn join_argument(line: &str) -> Option<&str> {
+    if line == "/join" {
+        return Some("");
+    }
+    line.strip_prefix("/join ").map(str::trim)
+}
+
+/// Nazwa kanału z wpisu użytkownika: brakujący `#` dopisujemy, niepoprawną nazwę odrzucamy.
+fn normalize_channel(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let name = if raw.starts_with('#') { raw.to_string() } else { format!("#{raw}") };
+    crate::config::valid_channel_name(&name).then_some(name)
 }
 
 /// Adresy w tekście wiadomości, osadzeniach i załącznikach (bez duplikatów).
@@ -114,7 +137,89 @@ impl App {
             connection: String::from("łączenie…"),
             older_loading: false,
             new_since_scroll: 0,
+            parked: HashMap::new(),
+            choices: Vec::new(),
         }
+    }
+
+    /// Przełącza widok na kanał `name` (bufor odłożony albo nowy). Zwraca nazwę poprzedniego kanału.
+    pub fn enter_channel(&mut self, name: &str) -> String {
+        let mut next = self.parked.remove(&name.to_lowercase()).unwrap_or_else(|| Channel::new(name.to_string()));
+        next.carry_over(&self.channel);
+        let prev = std::mem::replace(&mut self.channel, next);
+        let prev_name = prev.name.clone();
+        self.parked.insert(prev.name.to_lowercase(), prev);
+        if !self.choices.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            self.choices.push(name.to_string());
+        }
+        self.scroll = Scroll::Bottom;
+        self.new_since_scroll = 0;
+        self.reply_to = None;
+        self.mode = Mode::Normal;
+        // Żądanie starszej historii dotyczyło poprzedniego kanału; wynik i tak trafi do jego bufora.
+        self.older_loading = false;
+        // Pamięć układu jest kluczowana rewizją osi czasu, więc po zmianie bufora czyścimy ją.
+        self.layout = LayoutCache::new();
+        self.status = format!("kanał: {name}");
+        prev_name
+    }
+
+    /// Kanały pasujące do filtra (bez rozróżniania wielkości liter): bieżący i zapisane w `choices`.
+    pub fn channel_options(&self, filter: &str) -> Vec<String> {
+        let mut all: Vec<String> = vec![self.channel.name.clone()];
+        for c in &self.choices {
+            if !all.iter().any(|x| x.eq_ignore_ascii_case(c)) {
+                all.push(c.clone());
+            }
+        }
+        let needle = filter.to_lowercase();
+        all.into_iter().filter(|c| c.to_lowercase().contains(&needle)).collect()
+    }
+
+    fn open_channel_picker(&mut self) {
+        self.mode = Mode::Channels { filter: String::new(), idx: 0 };
+    }
+
+    /// Klawisze okna kanałów: `↑`/`↓` wybór, wpisywanie filtruje, `Enter` przechodzi, `Esc` zamyka.
+    fn channels_key(&mut self, key: KeyEvent, filter: String, idx: usize) -> Vec<Action> {
+        let options = self.channel_options(&filter);
+        let mut next_filter = filter.clone();
+        let mut next_idx = idx;
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                return Vec::new();
+            }
+            KeyCode::Up => next_idx = idx.saturating_sub(1),
+            KeyCode::Down => next_idx = (idx + 1).min(options.len().saturating_sub(1)),
+            KeyCode::Backspace => {
+                next_filter.pop();
+                next_idx = 0;
+            }
+            KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                next_filter.push(c);
+                next_idx = 0;
+            }
+            KeyCode::Enter => {
+                self.mode = Mode::Normal;
+                // Zaznaczona pozycja, a jeśli filtr jest poprawną nazwą spoza listy, wejście na nią.
+                let target = options.get(idx).cloned().or_else(|| normalize_channel(&filter));
+                return match target {
+                    Some(name) if name.eq_ignore_ascii_case(&self.channel.name) => {
+                        self.status = format!("już jesteś na {name}");
+                        Vec::new()
+                    }
+                    Some(name) => vec![Action::SwitchChannel(name)],
+                    None => {
+                        self.status = String::from("brak kanału do wyboru");
+                        Vec::new()
+                    }
+                };
+            }
+            _ => {}
+        }
+        self.mode = Mode::Channels { filter: next_filter, idx: next_idx };
+        Vec::new()
     }
 
     /// Układ wierszy dla aktualnego stanu (przebudowa tylko po zmianach).
@@ -231,6 +336,7 @@ impl App {
             Mode::Normal => self.normal_key(key, now),
             Mode::Select { msg_id } => self.select_key(key, &msg_id),
             Mode::Preview { key: msg_key, open_url, .. } => self.preview_key(key, &msg_key, open_url),
+            Mode::Channels { filter, idx } => self.channels_key(key, filter, idx),
         }
     }
 
@@ -258,6 +364,7 @@ impl App {
                 self.status.clear();
             }
             KeyCode::Enter => return self.submit(now),
+            KeyCode::Char('k') if ctrl => self.open_channel_picker(),
             KeyCode::Backspace => self.editor.backspace(),
             KeyCode::Delete => self.editor.delete(),
             // Pusta linia w trybie odpowiedzi: `←` wraca do zaznaczenia tej samej wiadomości.
@@ -348,6 +455,23 @@ impl App {
         if text.trim() == "/quit" {
             self.editor.take();
             return vec![Action::Quit];
+        }
+        if let Some(arg) = join_argument(text.trim()) {
+            if arg.is_empty() {
+                self.editor.take();
+                self.open_channel_picker();
+                return Vec::new();
+            }
+            let Some(name) = normalize_channel(arg) else {
+                self.status = format!("niepoprawna nazwa kanału: {arg}");
+                return Vec::new();
+            };
+            self.editor.take();
+            if name.eq_ignore_ascii_case(&self.channel.name) {
+                self.status = format!("już jesteś na {name}");
+                return Vec::new();
+            }
+            return vec![Action::SwitchChannel(name)];
         }
         if !self.channel.outbox.can_send(now) {
             self.status = String::from("za szybko — poczekaj chwilę");
@@ -927,6 +1051,64 @@ mod tests {
         assert_eq!(app.editor.text(), "a linia1 linia2 linia3 koniec[31m");
         assert!(app.channel.timeline.is_empty(), "wklejenie nie wysyła");
         assert_eq!(app.channel.timeline.len(), 0);
+    }
+
+    #[test]
+    fn join_command_switches_or_opens_picker() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        typing(&mut app, "/join #biedaczattv", t0);
+        let actions = app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(actions, vec![Action::SwitchChannel("#biedaczattv".into())]);
+        assert!(app.editor.is_empty());
+        typing(&mut app, "/join", t0);
+        app.on_key(key(KeyCode::Enter), t0, 20);
+        assert!(matches!(app.mode, Mode::Channels { .. }));
+        app.on_key(key(KeyCode::Esc), t0, 20);
+        typing(&mut app, "/join bad name", t0);
+        assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
+        assert!(app.status.contains("niepoprawna"), "{}", app.status);
+        assert_eq!(app.editor.text(), "/join bad name", "zły wpis zostaje w polu do poprawy");
+    }
+
+    #[test]
+    fn ctrl_k_picker_filters_and_switches() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        app.choices = vec!["#biedaczattv".into(), "#pancernik3".into()];
+        app.on_key(key_mod(KeyCode::Char('k'), KeyModifiers::CONTROL), t0, 20);
+        assert!(matches!(app.mode, Mode::Channels { .. }));
+        typing(&mut app, "bied", t0);
+        assert_eq!(app.channel_options("bied"), vec!["#biedaczattv".to_string()]);
+        let actions = app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(actions, vec![Action::SwitchChannel("#biedaczattv".into())]);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn picker_on_current_channel_only_reports() {
+        let mut app = app_with(&[]);
+        let t0 = Instant::now();
+        app.on_key(key_mod(KeyCode::Char('k'), KeyModifiers::CONTROL), t0, 20);
+        assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
+        assert!(app.status.contains("już jesteś"));
+    }
+
+    #[test]
+    fn enter_channel_parks_old_buffer_and_restores_it() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :hej"]);
+        app.channel.my_nick = "Wotan91".into();
+        let prev = app.enter_channel("#biedaczattv");
+        assert_eq!(prev, "#pancernik");
+        assert_eq!(app.channel.name, "#biedaczattv");
+        assert_eq!(app.channel.my_nick, "Wotan91", "nick przechodzi na nowy kanał");
+        assert!(app.channel.timeline.is_empty(), "nowy kanał ma pusty bufor");
+        assert!(app.parked.get("#pancernik").is_some_and(|c| !c.timeline.is_empty()));
+        assert!(app.choices.iter().any(|c| c == "#biedaczattv"));
+        app.enter_channel("#pancernik");
+        assert_eq!(app.channel.name, "#pancernik");
+        assert_eq!(app.channel.timeline.len(), 1, "powrót przywraca bufor z wiadomościami");
+        assert!(!app.parked.contains_key("#biedaczattv") || app.parked["#biedaczattv"].timeline.is_empty());
     }
 
     #[test]

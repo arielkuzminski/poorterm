@@ -101,11 +101,15 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
     })
 }
 
-fn validate_channel(name: &str) -> Result<(), String> {
-    let ok = name.len() > 1
+/// Nazwa kanału: `#` i co najmniej jeden znak, z liter, cyfr, `_`, `-` lub `#`.
+pub fn valid_channel_name(name: &str) -> bool {
+    name.len() > 1
         && name.starts_with('#')
-        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '#' | '_' | '-'));
-    if ok { Ok(()) } else { Err(format!("niepoprawna nazwa kanału: {name}")) }
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '#' | '_' | '-'))
+}
+
+fn validate_channel(name: &str) -> Result<(), String> {
+    if valid_channel_name(name) { Ok(()) } else { Err(format!("niepoprawna nazwa kanału: {name}")) }
 }
 
 #[cfg(test)]

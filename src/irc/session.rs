@@ -74,6 +74,8 @@ pub enum SessionOut {
     RegistrationTimedOut,
     /// Serwer odmówił wejścia na kanał (numeryki z `JOIN_ERRORS`).
     JoinFailed { code: String, reason: String },
+    /// Odmowa wejścia po połączeniu (np. `/join` na inny kanał): połączenie zostaje, komunikat idzie do UI.
+    ChannelRejected { channel: String, reason: String },
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -234,6 +236,19 @@ impl Session {
                     String::new()
                 };
                 vec![SessionOut::JoinFailed { code: code.to_string(), reason }]
+            }
+            code if self.state == SessionState::Ready && JOIN_ERRORS.contains(&code) => {
+                // Po połączeniu numeryk odmowy dotyczy kanału z pierwszego parametru po nicku.
+                let channel = msg.params.get(1).cloned().unwrap_or_default();
+                if !channel.starts_with('#') {
+                    return Vec::new();
+                }
+                let reason = if msg.params.len() > 2 {
+                    msg.params.last().cloned().unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                vec![SessionOut::ChannelRejected { channel, reason }]
             }
             "JOIN" if self.state == SessionState::Joining => {
                 let nick_matches = msg.nick().is_some_and(|n| n.eq_ignore_ascii_case(&self.nick));
@@ -592,6 +607,22 @@ mod tests {
         s.on_message(&msg(":Wotan91!u@h JOIN #pancernik"), now);
         assert_eq!(s.state(), SessionState::Ready);
         assert!(s.on_tick(now + Duration::from_secs(600)).is_empty());
+    }
+
+    #[test]
+    fn rejection_after_ready_is_reported_without_dropping_connection() {
+        let now = Instant::now();
+        let mut s = password_session();
+        negotiate_caps(&mut s, now);
+        s.on_message(&msg(":srv 001 Guest :welcome"), now);
+        s.on_message(&msg(":Poorchat!s@h NOTICE Wotan91 LOGIN :You have been correctly logged in"), now);
+        s.on_message(&msg(":Wotan91!u@h JOIN #pancernik"), now);
+        let out = s.on_message(&msg(":srv 474 Wotan91 #biedaczattv :Cannot join channel (+b)"), now);
+        assert!(
+            matches!(out.as_slice(), [SessionOut::ChannelRejected { channel, reason }] if channel == "#biedaczattv" && reason.contains("+b")),
+            "{out:?}"
+        );
+        assert_eq!(s.state(), SessionState::Ready, "odmowa nie zrywa połączenia");
     }
 
     #[test]

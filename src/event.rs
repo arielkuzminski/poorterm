@@ -65,10 +65,11 @@ pub enum NetEvent {
 /// Wyniki zapytań REST (w tle).
 #[derive(Debug)]
 pub enum DataEvent {
-    Channel(Result<ChannelInfo, String>),
-    History(Result<Vec<HistoryItem>, String>),
-    Older(Result<Vec<HistoryItem>, String>),
-    Emotes { global: Vec<EmoteDef>, channel: Vec<EmoteDef> },
+    /// `for_channel` — kanał, którego dotyczy wynik (wynik spóźniony po zmianie kanału nie może trafić w inny bufor).
+    Channel { for_channel: String, result: Result<ChannelInfo, String> },
+    History { for_channel: String, result: Result<Vec<HistoryItem>, String> },
+    Older { for_channel: String, result: Result<Vec<HistoryItem>, String> },
+    Emotes { for_channel: String, global: Vec<EmoteDef>, channel: Vec<EmoteDef> },
 }
 
 #[allow(clippy::large_enum_variant)]

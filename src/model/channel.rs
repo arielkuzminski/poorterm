@@ -113,6 +113,13 @@ impl Channel {
         self.multiline = caps.multiline;
     }
 
+    /// Przenosi stan połączenia z poprzedniego kanału (nick, zablokowani, limity `multiline`) do nowego bufora.
+    pub fn carry_over(&mut self, from: &Channel) {
+        self.my_nick = from.my_nick.clone();
+        self.blocked = from.blocked.clone();
+        self.multiline = from.multiline;
+    }
+
     /// Kanał, którego dotyczy zdarzenie (`None` = zdarzenie ogólne, np. `QUIT`, `NICK`).
     fn event_channel(ev: &ServerEvent) -> Option<&str> {
         match ev {

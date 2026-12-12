@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -65,9 +65,17 @@ impl std::error::Error for SendError {}
 pub struct IrcHandle {
     /// Każdy element kolejki to grupa linii zapisywana bez przerwy (batch nie rozrywa się z innymi wysyłkami).
     tx: mpsc::Sender<Vec<String>>,
+    /// Kanał, na którym połączenie ma być po ponownym połączeniu (zmieniany przez `switch_channel`).
+    current: Arc<Mutex<String>>,
 }
 
 impl IrcHandle {
+    /// Wychodzi z `from` i wchodzi na `to`. Kolejne połączenia (po zerwaniu) łączą się już z `to`.
+    pub fn switch_channel(&self, from: &str, to: &str) -> Result<(), SendError> {
+        *lock_current(&self.current) = to.to_string();
+        self.send_all(&[format!("PART {from}"), format!("JOIN {to}")])
+    }
+
     /// Dodaje linię (bez CRLF) do kolejki wysyłki. Linie z CR/LF/NUL albo puste kończą się błędem.
     pub fn send(&self, line: String) -> Result<(), SendError> {
         self.send_all(std::slice::from_ref(&line))
@@ -84,6 +92,11 @@ impl IrcHandle {
         }
         self.tx.send(lines.to_vec()).map_err(|_| SendError::Closed)
     }
+}
+
+/// Blokada bieżącego kanału; zatruta blokada nie blokuje połączenia (wartość i tak jest prosta).
+fn lock_current(current: &Mutex<String>) -> MutexGuard<'_, String> {
+    current.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Powód odrzucenia linii wychodzącej albo `Ok`.
@@ -105,12 +118,15 @@ pub fn sanitize_outgoing(line: &str) -> Option<&str> {
 /// Uruchamia wątek połączenia z ponawianiem. Zwraca uchwyt do wysyłki.
 pub fn spawn(auth: Auth, channel: String, events: mpsc::Sender<AppEvent>, log: Option<PathBuf>) -> IrcHandle {
     let (tx, rx) = mpsc::channel::<Vec<String>>();
+    let current = Arc::new(Mutex::new(channel));
+    let current_for_thread = Arc::clone(&current);
     thread::spawn(move || {
         let mut backoff = Backoff::new();
         loop {
             if !emit(&events, NetEvent::Connecting) {
                 return;
             }
+            let channel = lock_current(&current_for_thread).clone();
             let outcome = guard_connection(|| run_connection(&auth, &channel, &rx, &events, log.as_deref(), &mut backoff));
             match outcome {
                 Ok(()) => {
@@ -142,7 +158,7 @@ pub fn spawn(auth: Auth, channel: String, events: mpsc::Sender<AppEvent>, log: O
             }
         }
     });
-    IrcHandle { tx }
+    IrcHandle { tx, current }
 }
 
 /// Panika w ciele połączenia nie może uśmiercić wątku bez zdarzenia (UI zostałoby na „połączono”):
@@ -486,6 +502,12 @@ fn run_connection(
                     SessionOut::RegistrationTimedOut => {
                         return Err(ConnError::Lost(String::from("timeout rejestracji")));
                     }
+                    SessionOut::ChannelRejected { channel, reason } => {
+                        let why = if reason.is_empty() { "odmowa serwera" } else { reason.as_str() };
+                        if !emit(events, NetEvent::Warning(format!("nie udało się wejść na {channel}: {why}"))) {
+                            return Err(ConnError::UiClosed);
+                        }
+                    }
                     SessionOut::JoinFailed { code, reason } => {
                         return Err(ConnError::JoinFailed(format!(
                             "nie można wejść na {channel}: {} ({code})",
@@ -571,9 +593,17 @@ mod tests {
         assert!(guard_connection(|| Ok(())).is_ok());
     }
 
+    #[test]
+    fn switch_channel_parts_old_joins_new_and_remembers_it() {
+        let (h, rx) = handle();
+        h.switch_channel("#pancernik", "#biedaczattv").unwrap();
+        assert_eq!(rx.try_recv().unwrap(), vec!["PART #pancernik".to_string(), "JOIN #biedaczattv".to_string()]);
+        assert_eq!(*lock_current(&h.current), "#biedaczattv");
+    }
+
     fn handle() -> (IrcHandle, mpsc::Receiver<Vec<String>>) {
         let (tx, rx) = mpsc::channel();
-        (IrcHandle { tx }, rx)
+        (IrcHandle { tx, current: Arc::new(Mutex::new(String::from("#pancernik"))) }, rx)
     }
 
     fn temp_log(name: &str) -> PathBuf {

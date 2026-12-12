@@ -130,6 +130,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let channel = Channel::new(config.channel.clone());
     let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images };
     let mut app = App::new(channel, opts);
+    app.choices = config.channels.clone();
     if let Some(warning) = startup_warning {
         app.status = warning;
     }
@@ -420,6 +421,13 @@ fn handle_action(
     match action {
         Action::SendLine(line) => send_lines(irc, &[line], app),
         Action::Quit => return true,
+        Action::SwitchChannel(name) => {
+            let prev = app.enter_channel(&name);
+            if let Err(e) = irc.switch_channel(&prev, &name) {
+                app.status = format!("zmiana kanału: {e}");
+            }
+            spawn_history_refresh(Arc::clone(&ctx.http), Arc::clone(&ctx.cache), name, ctx.tx.clone());
+        }
         Action::OpenUrl(url) => {
             if let Err(e) = opener::open(&url) {
                 app.status = format!("nie udało się otworzyć linku: {e}");
@@ -437,7 +445,8 @@ fn handle_action(
                 let tx = ctx.tx.clone();
                 let token = SecretString::from(token.expose_secret().to_string());
                 let before = before.to_string();
-                thread::spawn(move || load_older_job(http.as_ref(), id, &before, token.expose_secret(), &tx));
+                let for_channel = app.channel.name.clone();
+                thread::spawn(move || load_older_job(http.as_ref(), id, &before, token.expose_secret(), &tx, for_channel));
             }
             (None, _, _) => app.status = String::from("starsza historia wymaga logowania tokenem"),
             _ => {}
@@ -517,28 +526,72 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
     }
 }
 
+/// Czy zdarzenie dotyczy kanału widocznego (a nie odłożonego w buforze).
+fn is_active(app: &App, name: &str) -> bool {
+    app.channel.name.eq_ignore_ascii_case(name)
+}
+
+/// Bufor kanału: widoczny albo odłożony po zmianie kanału.
+fn channel_mut<'a>(app: &'a mut App, name: &str) -> Option<&'a mut Channel> {
+    if app.channel.name.eq_ignore_ascii_case(name) {
+        Some(&mut app.channel)
+    } else {
+        app.parked.get_mut(&name.to_lowercase())
+    }
+}
+
 fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
     match data {
-        DataEvent::Channel(Ok(info)) => app.channel.id = Some(info.id),
-        DataEvent::Channel(Err(e)) => app.status = format!("kanał: {e}"),
-        DataEvent::History(Ok(items)) => {
-            let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
-            app.channel.timeline.merge_history(messages);
-        }
-        DataEvent::History(Err(e)) => app.status = format!("historia: {e}"),
-        DataEvent::Older(Ok(items)) => {
-            app.older_loading = false;
-            let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
-            let added = app.channel.timeline.prepend_older(messages);
-            if added == 0 {
-                app.status = String::from("to już początek historii (lub limit bufora)");
+        DataEvent::Channel { for_channel, result } => {
+            let active = is_active(app, &for_channel);
+            match result {
+                Ok(info) => {
+                    if let Some(ch) = channel_mut(app, &for_channel) {
+                        ch.id = Some(info.id);
+                    }
+                }
+                Err(e) if active => app.status = format!("kanał: {e}"),
+                Err(_) => {}
             }
         }
-        DataEvent::Older(Err(e)) => {
-            app.older_loading = false;
-            app.status = format!("starsza historia: {e}");
+        DataEvent::History { for_channel, result } => {
+            let active = is_active(app, &for_channel);
+            match result {
+                Ok(items) => {
+                    let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
+                    if let Some(ch) = channel_mut(app, &for_channel) {
+                        ch.timeline.merge_history(messages);
+                    }
+                }
+                Err(e) if active => app.status = format!("historia: {e}"),
+                Err(_) => {}
+            }
         }
-        DataEvent::Emotes { global, channel } => {
+        DataEvent::Older { for_channel, result } => {
+            let active = is_active(app, &for_channel);
+            if active {
+                app.older_loading = false;
+            }
+            match result {
+                Ok(items) => {
+                    let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
+                    let added = channel_mut(app, &for_channel).map(|ch| ch.timeline.prepend_older(messages));
+                    if active && added == Some(0) {
+                        app.status = String::from("to już początek historii (lub limit bufora)");
+                    }
+                }
+                Err(e) if active => app.status = format!("starsza historia: {e}"),
+                Err(_) => {}
+            }
+        }
+        DataEvent::Emotes { for_channel, global, channel } => {
+            if !is_active(app, &for_channel) {
+                if let Some(ch) = channel_mut(app, &for_channel) {
+                    ch.emotes.set_global(global);
+                    ch.emotes.set_channel(channel);
+                }
+                return;
+            }
             app.channel.emotes.set_global(global);
             app.channel.emotes.set_channel(channel);
             if !app.opts.emotes_as_images {
@@ -764,12 +817,19 @@ fn spawn_input_thread(tx: mpsc::Sender<AppEvent>) {
 }
 
 /// Pobiera starszą historię; ZAWSZE wysyła `Older` (także po panice), żeby `older_loading` nie został `true`.
-fn load_older_job(http: &dyn Http, id: u64, before: &str, token: &str, tx: &mpsc::Sender<AppEvent>) {
+fn load_older_job(
+    http: &dyn Http,
+    id: u64,
+    before: &str,
+    token: &str,
+    tx: &mpsc::Sender<AppEvent>,
+    for_channel: String,
+) {
     let result = crate::text::catch_panic(|| {
         api::older_messages(http, id, before, token).map_err(|e| e.to_string())
     })
     .unwrap_or_else(|detail| Err(format!("panika wątku historii: {detail}")));
-    let _ = tx.send(AppEvent::Data(DataEvent::Older(result)));
+    let _ = tx.send(AppEvent::Data(DataEvent::Older { for_channel, result }));
 }
 
 /// Pobiera kanał, historię i listy emotek w jednym wątku (REST, bez logowania).
@@ -785,7 +845,10 @@ fn spawn_history_refresh(
 /// Jak `history_refresh`, ale panika kończy się zdarzeniem z błędem (UI pokaże go w statusie).
 fn guarded_history_refresh(http: &dyn Http, cache: &DiskCache, channel: &str, tx: &mpsc::Sender<AppEvent>) {
     if let Err(detail) = crate::text::catch_panic(|| history_refresh(http, cache, channel, tx)) {
-        let _ = tx.send(AppEvent::Data(DataEvent::History(Err(format!("panika wątku historii: {detail}")))));
+        let _ = tx.send(AppEvent::Data(DataEvent::History {
+            for_channel: channel.to_string(),
+            result: Err(format!("panika wątku historii: {detail}")),
+        }));
     }
 }
 
@@ -793,17 +856,21 @@ fn history_refresh(http: &dyn Http, cache: &DiskCache, channel: &str, tx: &mpsc:
     let info = match api::channel_info(http, channel) {
         Ok(info) => info,
         Err(e) => {
-            let _ = tx.send(AppEvent::Data(DataEvent::Channel(Err(e.to_string()))));
+            let _ = tx.send(AppEvent::Data(DataEvent::Channel { for_channel: channel.to_string(), result: Err(e.to_string()) }));
             return;
         }
     };
     let id = info.id;
-    let _ = tx.send(AppEvent::Data(DataEvent::Channel(Ok(info))));
+    let _ = tx.send(AppEvent::Data(DataEvent::Channel { for_channel: channel.to_string(), result: Ok(info) }));
     let history = api::latest_messages(http, id).map_err(|e| e.to_string());
-    let _ = tx.send(AppEvent::Data(DataEvent::History(history)));
+    let _ = tx.send(AppEvent::Data(DataEvent::History { for_channel: channel.to_string(), result: history }));
     let global = api::global_emotes(http, cache).unwrap_or_default();
     let channel_list = api::channel_emotes(http, cache, id).unwrap_or_default();
-    let _ = tx.send(AppEvent::Data(DataEvent::Emotes { global, channel: channel_list }));
+    let _ = tx.send(AppEvent::Data(DataEvent::Emotes {
+        for_channel: channel.to_string(),
+        global,
+        channel: channel_list,
+    }));
 }
 
 /// Wynik logowania: sposób autoryzacji i ewentualne ostrzeżenie dla statusu (np. nieudany zapis tokenu).
@@ -1092,7 +1159,7 @@ mod tests {
         let cache = DiskCache::new(std::env::temp_dir().join("poorterm-test-nonexistent-cache"));
         guarded_history_refresh(&PanickingHttp, &cache, "kanal", &tx);
         match rx.try_recv().unwrap() {
-            AppEvent::Data(DataEvent::History(Err(msg))) => {
+            AppEvent::Data(DataEvent::History { result: Err(msg), .. }) => {
                 assert!(msg.contains("panika"), "{msg}");
                 assert!(!msg.chars().any(char::is_control), "{msg:?}");
             }
@@ -1103,8 +1170,8 @@ mod tests {
     #[test]
     fn older_thread_panic_still_sends_older_event() {
         let (tx, rx) = mpsc::channel::<AppEvent>();
-        load_older_job(&PanickingHttp, 1, "5", "tok", &tx);
-        assert!(matches!(rx.try_recv().unwrap(), AppEvent::Data(DataEvent::Older(Err(_)))));
+        load_older_job(&PanickingHttp, 1, "5", "tok", &tx, String::from("#pancernik"));
+        assert!(matches!(rx.try_recv().unwrap(), AppEvent::Data(DataEvent::Older { result: Err(_), .. })));
     }
 
     #[test]
