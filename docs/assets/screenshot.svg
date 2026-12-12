@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="0 0 960 520" width="960" height="520" role="img" aria-label="Ilustracja interfejsu poorterm (poglądowa)">
+  <rect width="960" height="520" rx="14" fill="#0e1020"/>
+  <rect width="960" height="38" rx="14" fill="#1a1d36"/>
+  <rect y="24" width="960" height="14" fill="#1a1d36"/>
+  <circle cx="26" cy="19" r="7" fill="#ff5f57"/><circle cx="50" cy="19" r="7" fill="#febc2e"/><circle cx="74" cy="19" r="7" fill="#28c840"/>
+  <text x="480" y="24" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#8a90b4">poorterm — #pancernik</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="17" xml:space="preserve">
+    <g fill="#5d6390">
+      <text x="24" y="78">21:04</text><text x="24" y="108">21:04</text><text x="24" y="138">21:05</text>
+      <text x="24" y="190">21:05</text><text x="24" y="238">21:06</text><text x="24" y="268">21:06</text><text x="24" y="316">21:07</text>
+    </g>
+    <text x="92" y="78"><tspan fill="#7ee0c3" font-weight="700">kasia</tspan><tspan fill="#d8dcf5">: no to jedziemy z tematem</tspan></text>
+    <circle cx="428" cy="72" r="11" fill="#ffd166"/>
+    <text x="92" y="108"><tspan fill="#ff8a4c" font-weight="700">marek</tspan><tspan fill="#d8dcf5">: ale dziś </tspan><tspan fill="#8ab4ff" text-decoration="underline">https://example.com/film</tspan></text>
+    <rect x="80" y="118" width="800" height="26" fill="#2a2346"/>
+    <text x="92" y="138"><tspan fill="#c792ea" font-weight="700">ola</tspan><tspan fill="#d8dcf5">: </tspan><tspan fill="#ffd166" font-weight="700">@tomek</tspan><tspan fill="#d8dcf5"> patrz na to</tspan></text>
+    <rect x="92" y="150" width="190" height="62" rx="6" fill="#1a1d36" stroke="#2f3560"/>
+    <rect x="92" y="150" width="4" height="62" fill="#7ee0c3"/>
+    <text x="108" y="172" fill="#8a90b4" font-size="14">↪ tomek</text>
+    <text x="108" y="196" fill="#d8dcf5" font-size="15">miniatura obrazka</text>
+    <text x="92" y="238"><tspan fill="#ffd166" font-weight="700" text-decoration="underline">tomek</tspan><tspan fill="#d8dcf5">: łiii, rewelacja</tspan></text>
+    <circle cx="338" cy="232" r="11" fill="#7ee0c3"/><circle cx="364" cy="232" r="11" fill="#ff8a4c"/>
+    <text x="92" y="268"><tspan fill="#4ecb71" font-weight="700">▲ </tspan><tspan fill="#ff8a4c" font-weight="700">marek</tspan><tspan fill="#d8dcf5">: pip dla wzmianek jest już w wersji z dźwiękiem</tspan></text>
+    <rect x="80" y="288" width="800" height="40" fill="#2a2346"/>
+    <text x="92" y="316"><tspan fill="#c792ea" font-weight="700">ola</tspan><tspan fill="#8a90b4"> (do tomek)</tspan><tspan fill="#d8dcf5">: tak, Ctrl+G otwiera okno kanałów</tspan></text>
+  </g>
+  <rect x="200" y="350" width="560" height="104" rx="10" fill="#171a33" stroke="#7ee0c3" stroke-opacity=".6" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="17" xml:space="preserve">
+    <text x="220" y="378" fill="#8a90b4">Kanały · filtr: pan_</text>
+    <rect x="212" y="388" width="536" height="26" rx="4" fill="#2f3560"/>
+    <text x="222" y="407" fill="#ffffff">#pancernik</text><text x="740" y="407" text-anchor="end" fill="#7ee0c3">bieżący</text>
+    <text x="222" y="440" fill="#d8dcf5">#pancernik3</text>
+  </g>
+  <rect y="474" width="960" height="46" rx="0" fill="#141730"/>
+  <rect y="506" width="960" height="14" rx="14" fill="#141730"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15">
+    <text x="24" y="494" fill="#7ee0c3">#pancernik (142)</text><text x="200" y="494" fill="#8a90b4">tomek · połączono</text>
+    <text x="24" y="514" fill="#d8dcf5">› wiadomość_</text>
+  </g>
+</svg>

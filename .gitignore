@@ -7,7 +7,7 @@ config.local.*
 inbox/
 
 # Pobrane zasoby i pamięć podręczna
-assets/
+/assets/
 cache/
 
 # Artefakty budowania
