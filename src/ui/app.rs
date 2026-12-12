@@ -354,11 +354,11 @@ impl App {
         // Litery, cyfry i → działają tylko bez Ctrl/Alt (Ctrl+R itp. nie mogą wywołać akcji).
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let code = match key.code {
-            KeyCode::Char(_) | KeyCode::Right if !plain => return Vec::new(),
+            KeyCode::Char(_) | KeyCode::Left | KeyCode::Right if !plain => return Vec::new(),
             other => other,
         };
         match code {
-            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Esc | KeyCode::Left => self.mode = Mode::Normal,
             KeyCode::Up | KeyCode::Char('k') => {
                 if let Some(p) = pos.filter(|p| *p > 0) {
                     let next = keys[p - 1].clone();
@@ -579,6 +579,16 @@ mod tests {
         app.on_key(key(KeyCode::Right), t0, 20);
         assert_eq!(app.reply_to.as_deref(), Some("m1"));
         assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn select_left_arrow_returns_to_typing() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 20);
+        app.on_key(key(KeyCode::Left), t0, 20);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.reply_to.is_none());
     }
 
     #[test]

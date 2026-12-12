@@ -45,7 +45,7 @@ mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wy
   - `o` — otwórz link w przeglądarce (`1–9` dla konkretnego linku)
   - `p` — otwórz film/audio w skonfigurowanym odtwarzaczu (`player`, zapasowo w przeglądarce)
   - `s` — odsłoń/ukryj spoiler
-  - `Esc` — powrót
+  - `←` lub `Esc` — powrót do pisania
 
 ## Wyróżnianie wiadomości
 
