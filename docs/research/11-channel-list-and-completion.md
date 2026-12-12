@@ -31,7 +31,7 @@ Okno wyboru kanału (skrót + komenda `/join`) z listą dostępnych kanałów or
 ## Metoda badania
 - Statyczna analiza bundla (`curl` + skrypt Pythona, bez `ugrep`, bo wzorce z `(...)` przekraczają limit).
 - Probing `GET` bez logowania (read-only).
-- **Do zrobienia:** połączenie IRC z kontem użytkownika i wysłanie `LIST` (tylko odczyt). Wymaga zgody użytkownika.
+- Połączenie IRC z kontem użytkownika i wysłanie `LIST` (tylko odczyt, po zgodzie użytkownika) — wykonane, wynik w sekcji Wyniki.
 
 ## Kryterium zakończenia
 - Potwierdzone źródło listy wszystkich kanałów (endpoint REST albo IRC `LIST`) z przykładową odpowiedzią.
