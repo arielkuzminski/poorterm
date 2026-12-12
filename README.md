@@ -36,7 +36,7 @@ mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wy
 
 ## Skróty klawiszowe
 
-- **Wpisywanie:** `Enter` wyślij, `Tab`/`Shift+Tab` dopełnianie nicków i emotek, `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście (Ctrl+C działa we wszystkich trybach). Wiadomość > 400 B jest wysyłana jako `BATCH multiline` tylko wtedy, gdy serwer ten cap uzgodnił; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejony tekst (bracketed paste) jest obcinany do 4096 B.
+- **Wpisywanie:** `Enter` wyślij, `←` przy pustym polu po wybraniu odpowiedzi (`→`/`r`) wraca do zaznaczenia tej wiadomości, `Tab`/`Shift+Tab` dopełnianie nicków i emotek, `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście (Ctrl+C działa we wszystkich trybach). Wiadomość > 400 B jest wysyłana jako `BATCH multiline` tylko wtedy, gdy serwer ten cap uzgodnił; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejony tekst (bracketed paste) jest obcinany do 4096 B.
 - **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D` (oraz kółko myszy po włączeniu `mouse = true` w `config.toml`).
 - **Tryb wyboru wiadomości:** `↑` (przy pustym polu), `Alt+↑` lub `Ctrl+↑`:
   - `↑`/`↓` lub `k`/`j` — wybór wiadomości (z autoprzewijaniem)

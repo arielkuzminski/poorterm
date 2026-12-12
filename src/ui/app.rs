@@ -256,6 +256,8 @@ impl App {
             KeyCode::Enter => return self.submit(now),
             KeyCode::Backspace => self.editor.backspace(),
             KeyCode::Delete => self.editor.delete(),
+            // Pusta linia w trybie odpowiedzi: `←` wraca do zaznaczenia tej samej wiadomości.
+            KeyCode::Left if self.editor.is_empty() && self.reply_to.is_some() => self.back_to_select(),
             KeyCode::Left => self.editor.left(),
             KeyCode::Right => self.editor.right(),
             KeyCode::Home => self.editor.home(),
@@ -281,6 +283,16 @@ impl App {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Anuluje odpowiedź i wraca do zaznaczenia wiadomości, na którą odpowiadano.
+    fn back_to_select(&mut self) {
+        if let Some(key) = self.reply_to.take() {
+            if self.message_keys().contains(&key) {
+                self.ensure_selected_visible(&key);
+                self.mode = Mode::Select { msg_id: key };
+            }
+        }
     }
 
     fn submit(&mut self, now: Instant) -> Vec<Action> {
@@ -589,6 +601,33 @@ mod tests {
         app.on_key(key(KeyCode::Left), t0, 20);
         assert_eq!(app.mode, Mode::Normal);
         assert!(app.reply_to.is_none());
+    }
+
+    #[test]
+    fn left_on_empty_reply_returns_to_same_message() {
+        let mut app = app_with(&[
+            "@msgid=m0 :n!u@h PRIVMSG #pancernik :t0",
+            "@msgid=m1 :n!u@h PRIVMSG #pancernik :t1",
+            "@msgid=m2 :n!u@h PRIVMSG #pancernik :t2",
+        ]);
+        let t0 = Instant::now();
+        app.mode = Mode::Select { msg_id: "m1".into() };
+        app.on_key(key(KeyCode::Right), t0, 20);
+        assert_eq!(app.reply_to.as_deref(), Some("m1"));
+        app.on_key(key(KeyCode::Left), t0, 20);
+        assert!(app.reply_to.is_none());
+        assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+    }
+
+    #[test]
+    fn left_with_text_in_reply_moves_cursor_only() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
+        let t0 = Instant::now();
+        app.reply_to = Some("m1".into());
+        typing(&mut app, "ab", t0);
+        app.on_key(key(KeyCode::Left), t0, 20);
+        assert_eq!(app.reply_to.as_deref(), Some("m1"));
+        assert_eq!(app.mode, Mode::Normal);
     }
 
     #[test]
