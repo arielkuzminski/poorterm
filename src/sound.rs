@@ -111,7 +111,8 @@ fn play_file(path: &Path) -> bool {
     let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("afplay", &[])]
     } else {
-        &[("paplay", &[]), ("aplay", &["-q"])]
+        // pw-play: PipeWire (domyślny na nowoczesnej Fedorze); paplay/aplay jako zapas.
+        &[("pw-play", &[]), ("paplay", &[]), ("aplay", &["-q"])]
     };
     candidates.iter().any(|(program, args)| {
         Command::new(program)
