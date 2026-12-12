@@ -41,6 +41,8 @@ pub struct Config {
     pub protocol: ImageProtocol,
     pub player: Option<Vec<String>>,
     pub mouse: bool,
+    /// Kanały do okna wyboru (`Ctrl+K`); kanał główny nie musi tu być.
+    pub channels: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -52,6 +54,7 @@ struct FileConfig {
     protocol: Option<ImageProtocol>,
     player: Option<Vec<String>>,
     mouse: Option<bool>,
+    channels: Option<Vec<String>>,
 }
 
 /// Składa konfigurację. `config_file` to zawartość `config.toml` (albo `None`).
@@ -83,6 +86,10 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
         .or(file.channel)
         .unwrap_or_else(|| DEFAULT_CHANNEL.to_string());
     validate_channel(&channel)?;
+    let channels = file.channels.unwrap_or_default();
+    for name in &channels {
+        validate_channel(name)?;
+    }
     Ok(Config {
         channel,
         user: file.user,
@@ -90,6 +97,7 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
         protocol: arg_protocol.or(file.protocol).unwrap_or_default(),
         player: file.player,
         mouse: file.mouse.unwrap_or(false),
+        channels,
     })
 }
 
@@ -112,6 +120,14 @@ mod tests {
         assert_eq!(c.protocol, ImageProtocol::Auto);
         assert!(c.player.is_none());
         assert!(!c.mouse);
+        assert!(c.channels.is_empty());
+    }
+
+    #[test]
+    fn config_reads_channel_list_and_validates_it() {
+        let c = load(&[], Some("channels = [\"#pancernik\", \"#biedaczattv\"]")).unwrap();
+        assert_eq!(c.channels, vec!["#pancernik", "#biedaczattv"]);
+        assert!(load(&[], Some("channels = [\"bez-hasha\"]")).is_err());
     }
 
     #[test]
