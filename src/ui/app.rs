@@ -287,11 +287,9 @@ impl App {
 
     /// Anuluje odpowiedź i wraca do zaznaczenia wiadomości, na którą odpowiadano.
     fn back_to_select(&mut self) {
-        if let Some(key) = self.reply_to.take() {
-            if self.message_keys().contains(&key) {
-                self.ensure_selected_visible(&key);
-                self.mode = Mode::Select { msg_id: key };
-            }
+        if let Some(key) = self.reply_to.take().filter(|key| self.message_keys().contains(key)) {
+            self.ensure_selected_visible(&key);
+            self.mode = Mode::Select { msg_id: key };
         }
     }
 
