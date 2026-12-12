@@ -27,7 +27,8 @@ Przy pierwszym uruchomieniu program zapyta o login i hasło na Poorchat, pobierz
 
 ```toml
 channel = "#pancernik"
-channels = ["#pancernik", "#pancernik3", "#biedaczattv"] # kanały do okna wyboru (Ctrl+K); bieżący kanał też
+channels = ["#pancernik", "#pancernik3", "#biedaczattv"] # kanały do okna wyboru; bieżący kanał też
+picker_key = "ctrl+g" # skrót okna kanałów (litera a–z poza a, c, d, e, u, w)
 user = "TwojNick"
 protocol = "auto" # auto | kitty | iterm2 | sixel | halfblocks
 player = ["mpv", "{url}"] # opcjonalny zewnętrzny odtwarzacz (klawisz p)
@@ -37,7 +38,7 @@ mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wy
 
 ## Skróty klawiszowe
 
-- **Kanały:** `Ctrl+K` otwiera okno kanałów (wpisz filtr, `↑`/`↓` wybór, `Enter` przejdź, `Esc` zamknij). `/join #kanał` przechodzi na kanał od razu (bez `#` też działa); samo `/join` otwiera okno. Przejście opuszcza poprzedni kanał (`PART`), a jego bufor zostaje w pamięci.
+- **Kanały:** `Ctrl+G` (zmienisz w `picker_key`) otwiera okno kanałów (wpisz filtr, `↑`/`↓` wybór, `Enter` przejdź, `Esc` zamknij). `/join #kanał` przechodzi na kanał od razu (bez `#` też działa); samo `/join` otwiera okno. Przejście opuszcza poprzedni kanał (`PART`), a jego bufor zostaje w pamięci.
 - **Wpisywanie:** `Enter` wyślij, `←` przy pustym polu po wybraniu odpowiedzi (`→`/`r`) wraca do zaznaczenia tej wiadomości, `Tab`/`Shift+Tab` dopełnianie nicków i emotek (przy kilku dopasowaniach otwiera listę: `↑`/`↓` albo `Tab` wybiera, `Enter` wstawia, `Esc` zamyka), `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście (Ctrl+C działa we wszystkich trybach). Wiadomość > 400 B jest wysyłana jako `BATCH multiline` tylko wtedy, gdy serwer ten cap uzgodnił; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejony tekst (bracketed paste) jest obcinany do 4096 B.
 - **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D` (oraz kółko myszy po włączeniu `mouse = true` w `config.toml`).
 - **Tryb wyboru wiadomości:** `↑` (przy pustym polu), `Alt+↑` lub `Ctrl+↑`:

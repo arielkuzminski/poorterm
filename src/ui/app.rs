@@ -23,7 +23,7 @@ pub enum Mode {
     /// Duży podgląd obrazka: klucz wiadomości, adres obrazka, strona do otwarcia i ewentualny
     /// błąd pobrania (pokazywany zamiast „ładowanie…").
     Preview { key: String, image_url: String, open_url: Option<String>, error: Option<String> },
-    /// Okno wyboru kanału (`Ctrl+K`): wpisany filtr i zaznaczona pozycja listy.
+    /// Okno wyboru kanału (`Ctrl+G` domyślnie): wpisany filtr i zaznaczona pozycja listy.
     Channels { filter: String, idx: usize },
 }
 
@@ -59,6 +59,8 @@ pub struct App {
     pub parked: HashMap<String, Channel>,
     /// Kanały do wyboru w oknie kanałów: z `config.toml` oraz otwarte w tej sesji.
     pub choices: Vec<String>,
+    /// Litera `Ctrl+<litera>` otwierająca okno kanałów.
+    pub picker_key: char,
 }
 
 /// Argument komendy `/join` (`None`, gdy wiersz nie jest `/join`). Pusty oznacza samo `/join`.
@@ -139,6 +141,7 @@ impl App {
             new_since_scroll: 0,
             parked: HashMap::new(),
             choices: Vec::new(),
+            picker_key: crate::config::DEFAULT_PICKER_KEY,
         }
     }
 
@@ -364,7 +367,7 @@ impl App {
                 self.status.clear();
             }
             KeyCode::Enter => return self.submit(now),
-            KeyCode::Char('k') if ctrl => self.open_channel_picker(),
+            KeyCode::Char(c) if ctrl && c == self.picker_key => self.open_channel_picker(),
             KeyCode::Backspace => self.editor.backspace(),
             KeyCode::Delete => self.editor.delete(),
             // Pusta linia w trybie odpowiedzi: `←` wraca do zaznaczenia tej samej wiadomości.
@@ -1076,7 +1079,7 @@ mod tests {
         let mut app = app_with(&[]);
         let t0 = Instant::now();
         app.choices = vec!["#biedaczattv".into(), "#pancernik3".into()];
-        app.on_key(key_mod(KeyCode::Char('k'), KeyModifiers::CONTROL), t0, 20);
+        app.on_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), t0, 20);
         assert!(matches!(app.mode, Mode::Channels { .. }));
         typing(&mut app, "bied", t0);
         assert_eq!(app.channel_options("bied"), vec!["#biedaczattv".to_string()]);
@@ -1089,7 +1092,7 @@ mod tests {
     fn picker_on_current_channel_only_reports() {
         let mut app = app_with(&[]);
         let t0 = Instant::now();
-        app.on_key(key_mod(KeyCode::Char('k'), KeyModifiers::CONTROL), t0, 20);
+        app.on_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), t0, 20);
         assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
         assert!(app.status.contains("już jesteś"));
     }

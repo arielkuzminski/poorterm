@@ -41,8 +41,10 @@ pub struct Config {
     pub protocol: ImageProtocol,
     pub player: Option<Vec<String>>,
     pub mouse: bool,
-    /// Kanały do okna wyboru (`Ctrl+K`); kanał główny nie musi tu być.
+    /// Kanały do okna wyboru; kanał główny nie musi tu być.
     pub channels: Vec<String>,
+    /// Litera skrótu `Ctrl+<litera>` otwierającego okno kanałów (domyślnie `g`).
+    pub picker_key: char,
 }
 
 #[derive(Deserialize, Default)]
@@ -55,6 +57,7 @@ struct FileConfig {
     player: Option<Vec<String>>,
     mouse: Option<bool>,
     channels: Option<Vec<String>>,
+    picker_key: Option<String>,
 }
 
 /// Składa konfigurację. `config_file` to zawartość `config.toml` (albo `None`).
@@ -90,6 +93,10 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
     for name in &channels {
         validate_channel(name)?;
     }
+    let picker_key = match file.picker_key {
+        Some(text) => parse_picker_key(&text)?,
+        None => DEFAULT_PICKER_KEY,
+    };
     Ok(Config {
         channel,
         user: file.user,
@@ -98,7 +105,25 @@ pub fn load(args: &[String], config_file: Option<&str>) -> Result<Config, String
         player: file.player,
         mouse: file.mouse.unwrap_or(false),
         channels,
+        picker_key,
     })
+}
+
+/// Domyślna litera `Ctrl+<litera>` okna kanałów. `Ctrl+K` bywa przechwytywany przez inne aplikacje (np. Orca).
+pub const DEFAULT_PICKER_KEY: char = 'g';
+
+/// Klawisze, które `poorterm` już używa w trybie pisania; nie mogą być skrótem okna kanałów.
+const RESERVED_CTRL_KEYS: &[char] = &['a', 'c', 'd', 'e', 'u', 'w'];
+
+/// Przyjmuje `ctrl+<litera>` (także samą literę), zwraca literę małymi literami.
+pub fn parse_picker_key(text: &str) -> Result<char, String> {
+    let letter = text.trim().to_ascii_lowercase();
+    let letter = letter.strip_prefix("ctrl+").unwrap_or(&letter);
+    let mut chars = letter.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_lowercase() && !RESERVED_CTRL_KEYS.contains(&c) => Ok(c),
+        _ => Err(format!("niedozwolony skrót okna kanałów: {text} (litera a–z, poza a, c, d, e, u, w)")),
+    }
 }
 
 /// Nazwa kanału: `#` i co najmniej jeden znak, z liter, cyfr, `_`, `-` lub `#`.
@@ -125,6 +150,14 @@ mod tests {
         assert!(c.player.is_none());
         assert!(!c.mouse);
         assert!(c.channels.is_empty());
+    }
+
+    #[test]
+    fn picker_key_defaults_to_g_and_rejects_reserved() {
+        assert_eq!(load(&[], None).unwrap().picker_key, 'g');
+        assert_eq!(load(&[], Some("picker_key = \"ctrl+t\"")).unwrap().picker_key, 't');
+        assert!(load(&[], Some("picker_key = \"ctrl+w\"")).is_err());
+        assert!(load(&[], Some("picker_key = \"ctrl+ab\"")).is_err());
     }
 
     #[test]

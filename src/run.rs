@@ -131,6 +131,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let opts = LayoutOpts { width: 80, font, images: true, emotes_as_images };
     let mut app = App::new(channel, opts);
     app.choices = config.channels.clone();
+    app.picker_key = config.picker_key;
     if let Some(warning) = startup_warning {
         app.status = warning;
     }
