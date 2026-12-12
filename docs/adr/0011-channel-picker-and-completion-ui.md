@@ -39,3 +39,8 @@ Research 11: brak REST-owej listy wszystkich kanałów w kliencie WWW; źródłe
 - Ułatwia: przełączanie kanałów bez restartu, czytelny wybór nicka.
 - Utrudnia: przy zmianie kanału trzeba obsłużyć `PART`/`JOIN`, pobranie historii i emotek nowego kanału, a także stan Tab i trybu wyboru.
 - Trzeba: potwierdzić źródło listy kanałów (research 11) i skrót klawiszowy (test terminala), dopisać do README.
+
+## Aneks (2026-12-12): stan wdrożenia
+- Skrót okna kanałów jest **konfigurowalny** (`picker_key` w `config.toml`), domyślnie **`Ctrl+G`**. `Ctrl+K` odpadł: bywa przechwytywany przez inne aplikacje (np. Orca). Dopuszczalne litery: a–z poza `a`, `c`, `d`, `e`, `u`, `w` (zajęte przez edycję i przewijanie).
+- Kanały otwarte przez `/join` lub okno zapisują się w `~/.local/state/poorterm/channels.txt` i wracają do okna przy następnym starcie.
+- Lista podpowiedzi nicków przy `Tab` wdrożona zgodnie z decyzją.

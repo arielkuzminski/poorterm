@@ -7,6 +7,7 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 ### Dźwięk przy wzmiance i odpowiedzi do mnie — wdrożony, do przetestowania
 - **Oczekiwane:** jak w przeglądarce, czat pipczy, gdy ktoś oznaczy mój nick, odpowie na moją wiadomość albo napisze prywatnie.
 - **Stan:** syntetyczny „pip” (`src/sound.rs`, [ADR-0010](adr/0010-notification-sound.md)) wdrożony bez zamknięcia [researchu 10](research/10-mentions-and-sound.md) (decyzja właściciela, 2026-12-12). Wymaga testu na żywo: karta w tle, linia `SETTINGS` z `sounds`.
+- **Odtwarzacze:** macOS `afplay`; Linux `pw-play`, `paplay`, `aplay`. W WSL2/Windows brak odtwarzacza, więc działa tylko BEL (bywa wyciszony przez terminal).
 - **Wyłączenie:** `sound = false` w `config.toml`.
 
 ### Kodowanie UTF-8 na Windowsie
@@ -15,7 +16,7 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 
 ### Niezweryfikowane terminale i platformy
 - Na żywo sprawdzono tylko iTerm2 i Terminal.app (macOS) — to deklaracja autora PR z [ADR-0007](adr/0007-cross-platform-macos-linux.md) i [ADR-0008](adr/0008-animations.md); poprawki po code review nie były ponownie sprawdzane na żywo na macOS ani w iTerm2.
-- Kod `cfg(unix)` (m.in. odczyt odpowiedzi terminala przez `libc::poll`, prawa `0600`) zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04, Rust 1.100.1: 313 testów, `clippy` bez ostrzeżeń); na Windowsie przechodzi 310 testów.
+- Kod `cfg(unix)` (m.in. odczyt odpowiedzi terminala przez `libc::poll`, prawa `0600`) zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04, Rust 1.100.1: 313 testów, `clippy` bez ostrzeżeń); na Windowsie przechodzi 310 testów. Stan z 2026-12-12 (Fedora, Linux): 338 testów przechodzi.
 - Niezweryfikowane: Ghostty, Kitty, WezTerm, foot i tmux. Objawy problemów z obrazkami dopisujemy z nazwą terminala i protokołem (`--protocol`).
 
 ### Ograniczenia znane i świadomie pozostawione (po PR #1)

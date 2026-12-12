@@ -1,6 +1,6 @@
 # poorterm — tutorial
 
-> **Uwaga o zakresie weryfikacji:** tekst powstał z analizy kodu (`src/`) i dokumentów w `docs/`. Na żywo sprawdzono (macOS, 2026-12-11; deklaracja autora PR) tylko **iTerm2** i **Terminal.app**: wyświetlanie emotek i miniatur, animacje i fallback półbloków; poprawki po code review nie były ponownie sprawdzane na żywo. Kod `cfg(unix)` zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04), ale nie w żywym terminalu. Wszystko inne — w tym Ghostty, Kitty, WezTerm, foot, tmux, Windows Terminal/WSL2 w obecnej wersji, ankiety i opisy skrótów — pochodzi z analizy kodu i nie było przechodzone na prawdziwym czacie. Przed rozesłaniem trzeba przejść tutorial na `#pancernik3`.
+> **Uwaga o zakresie weryfikacji:** tekst powstał z analizy kodu (`src/`) i dokumentów w `docs/`. Na żywo sprawdzono (macOS, 2026-12-11; deklaracja autora PR) tylko **iTerm2** i **Terminal.app**: wyświetlanie emotek i miniatur, animacje i fallback półbloków; poprawki po code review nie były ponownie sprawdzane na żywo. Kod `cfg(unix)` zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04), ale nie w żywym terminalu. Wszystko inne — w tym Ghostty, Kitty, WezTerm, foot, tmux, Windows Terminal/WSL2 w obecnej wersji, ankiety i opisy skrótów — pochodzi z analizy kodu i nie było przechodzone na prawdziwym czacie. Przed rozesłaniem trzeba przejść tutorial na `#pancernik3`. Stan opisu: 2026-12-12 (po dodaniu okna kanałów, `/join` i dźwięku).
 
 poorterm to lekki klient terminalowy dla Poorchata (macOS, Linux, WSL2/Windows). Czytasz i piszesz na kanale bez przeglądarki: emotki i miniatury obrazków widać w terminalu, odpowiedzi mają cytat, a wzmianki i własne wiadomości są wyraźnie wyróżnione.
 
@@ -8,7 +8,7 @@ poorterm to lekki klient terminalowy dla Poorchata (macOS, Linux, WSL2/Windows).
 
 Działa:
 
-- czytanie i pisanie na jednym kanale (domyślnie `#pancernik`), także długich wiadomości (`BATCH multiline`, o ile serwer ten cap uzgodnił — zob. sekcja 4),
+- czytanie i pisanie na kanale (domyślnie `#pancernik`; zmiana kanału w trakcie sesji — sekcja 5), także długich wiadomości (`BATCH multiline`, o ile serwer ten cap uzgodnił — zob. sekcja 4),
 - logowanie tokenem REST (zapisywanym z prawami `600` przez plik tymczasowy, także po interaktywnym wpisaniu hasła; zbyt wiele prób logowania, HTTP 429, klient ponawia do 3 razy),
 - emotki (w tym animowane GIF, APNG i WebP) w linii tekstu (Kitty, iTerm2, Sixel; w trybie półbloków czytelne nazwy tekstowe; na Retina/HiDPI wariant `/2x`),
 - miniatury obrazków i animacji (GIF, APNG, animowany WebP, PNG, JPEG, BMP, ICO, TIFF) oraz pełnoekranowy podgląd skalowany przy zmianie rozmiaru okna,
@@ -16,12 +16,14 @@ Działa:
 - odznaki (w tym rangi z historii REST), kolory nicków (z automatycznym rozjaśnianiem zbyt ciemnych kolorów), wysokokontrastowe linki, formatowanie IRC i odsłanianie spoilerów (`s`),
 - wyróżnianie własnych wiadomości (podkreślony nick i `›`) oraz wiadomości skierowanych do Ciebie (wzmianka lub odpowiedź — delikatne podświetlenie tła),
 - otwieranie linków w domyślnej przeglądarce (`open`, `xdg-open`, `rundll32.exe`) lub zewnętrznym odtwarzaczu (`config.player`, klawisz `p`),
-- przewijanie klawiaturą i opcjonalnie kółkiem myszy (`mouse = true`) oraz ładowanie starszej historii (wymaga tokenu).
+- przewijanie klawiaturą i opcjonalnie kółkiem myszy (`mouse = true`) oraz ładowanie starszej historii (wymaga tokenu),
+- przełączanie kanałów bez restartu: okno kanałów (`Ctrl+G`), komenda `/join`, zapamiętywanie kanałów między sesjami (sekcja 5),
+- pipnięcie przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej (sekcja 6; wyłączysz przez `sound = false`),
+- listę podpowiedzi nicków i emotek przy `Tab` (sekcja 4).
 
-Nie działa jeszcze (zaplanowane na M4/M5):
+Nie działa jeszcze (zaplanowane na M5):
 
-- powiadomienia dźwiękowe przy wzmiance/odpowiedzi (czeka na research 10 i osobny ADR),
-- ankiety (głosowanie i tworzenie), przypięte wiadomości, oceny, moderacja i wiele kanałów naraz (M5),
+- ankiety (głosowanie i tworzenie), przypięte wiadomości, oceny, moderacja i kilka kanałów widocznych naraz (przełączasz się między nimi, ale widzisz jeden),
 - wysyłanie załączników,
 - odtwarzacz filmów w terminalu (filmy otwierasz w zewnętrznym odtwarzaczu lub przeglądarce).
 
@@ -45,7 +47,10 @@ Pierwszy argument zaczynający się od `#` to kanał. Nazwa musi zaczynać się 
 channel = "#pancernik"            # domyślny kanał
 user = "twoj_nick"                # podpowiedź loginu przy pytaniu o hasło
 protocol = "auto"                 # auto | kitty | iterm2 | sixel | halfblocks
+channels = ["#pancernik", "#pancernik3"] # kanały do okna wyboru (Ctrl+G)
+picker_key = "ctrl+g"             # litera skrótu okna kanałów (a–z poza a, c, d, e, u, w)
 player = ["mpv", "{url}"]         # opcjonalny odtwarzacz wideo/audio (klawisz p)
+sound = true                      # pipnięcie przy wzmiance, odpowiedzi i PW
 mouse = false                     # true włącza kółko myszy (zaznaczanie tekstu wymaga wtedy Shift/Option)
 # irc_log = "/ścieżka/do/irc.log" # opcjonalny log ruchu IRC (maskuje sekrety, prawa 600)
 ```
@@ -85,8 +90,11 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 | `End` / `Ctrl+E` | koniec linii |
 | `Backspace` `Delete` | kasuje znak przed i za kursorem |
 | `Ctrl+W` | kasuje słowo przed kursorem |
-| `Tab` | dopełnia nick (`kasia: `) albo emotkę (`Kappa `) |
-| `Shift+Tab` | poprzednie dopasowanie (cykl przez wszystkie) |
+| `Tab` | dopełnia nick (`kasia: `) albo emotkę (`Kappa `); przy kilku dopasowaniach otwiera listę |
+| `Shift+Tab` | poprzednie dopasowanie |
+| `↑` `↓` / `Tab` na liście | wybór podpowiedzi; `Enter` wstawia, `Esc` zamyka listę |
+| `←` w pustym polu odpowiedzi | wraca do zaznaczenia tej wiadomości |
+| `Ctrl+G` | okno kanałów (sekcja 5) |
 | `Esc` | anuluje przygotowywaną odpowiedź |
 | `Ctrl+C` lub `/quit` | wyjście z programu (`Ctrl+C` działa także w trybie wyboru i w podglądzie) |
 
@@ -94,12 +102,20 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 
 Wysyłanie ma ograniczenie tempa: minimum 300 ms między wiadomościami. Gdy piszesz zbyt szybko, zobaczysz „za szybko — poczekaj chwilę”, a tekst zostaje w polu. Wiadomość, której serwer nie potwierdził echem w ciągu 10 s, jest oznaczana jako niedostarczona.
 
-## 5. Wyróżnianie wiadomości
+## 5. Kanały
+
+- **`Ctrl+G`** (skrót zmienisz w `picker_key`) otwiera okno kanałów. Wpisz filtr, `↑`/`↓` wybierają, `Enter` przechodzi, `Esc` zamyka. Okno pokazuje kanały z `channels = [...]` w `config.toml`, te zapamiętane z poprzednich sesji i bieżący.
+- **`/join #kanał`** przechodzi od razu (bez `#` też działa); samo `/join` otwiera okno. Zła nazwa zostaje w polu do poprawy.
+- Przejście opuszcza poprzedni kanał (`PART`), ale jego bufor zostaje w pamięci, więc powrót nie gubi wiadomości.
+- Kanały otwarte w ten sposób zapisują się w `~/.local/state/poorterm/channels.txt`. Serwer nie udostępnia listy wszystkich kanałów (IRC `LIST` zwraca 421), dlatego lista jest Twoja.
+
+## 6. Wyróżnianie wiadomości
 
 - **Twoje wiadomości:** nick jest **podkreślony** (a w kolejnych wiadomościach z rzędu podkreślony jest znak `›`).
 - **Wiadomości skierowane do Ciebie:** gdy ktoś wymieni Twój nick (bez względu na wielkość liter, z granicami słowa, np. `@Nick`, `nick:`) albo odpowie na Twoją wiadomość, cały wiersz dostaje delikatne ciepłe tło. Zaznaczenie w trybie wyboru (`DarkGray`) i spoilery zachowują czytelność.
+- **Dźwięk:** przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej klient pipa (krótki syntetyczny ton, minimum 300 ms odstępu). Własne wiadomości i zwykły ruch nie pipczą. Odtwarzacze: `afplay` (macOS), `pw-play` / `paplay` / `aplay` (Linux); bez nich albo w WSL2/Windows sygnałem jest BEL terminala. Wyciszenie: `sound = false`. Funkcja jest wdrożona, ale nie sprawdzona jeszcze na żywo.
 
-## 6. Przewijanie historii
+## 7. Przewijanie historii
 
 | Klawisz / akcja | Działanie |
 |---|---|
@@ -110,20 +126,21 @@ Wysyłanie ma ograniczenie tempa: minimum 300 ms między wiadomościami. Gdy pis
 
 Nowe wiadomości, gdy jesteś przewinięty w górę, nie przesuwają widoku — w pasku stanu rośnie licznik `↓ N nowych`.
 
-## 7. Tryb wyboru wiadomości i odpowiedzi
+## 8. Tryb wyboru wiadomości i odpowiedzi
 
 Wejście: `↑` (przy pustym polu), `Alt+↑` (szczególnie na macOS, gdzie `Ctrl+↑` przejmuje Mission Control) albo `Ctrl+↑`. Widok automatycznie przewija się za zaznaczeniem.
 
 | Klawisz | Działanie |
 |---|---|
 | `↑` / `k` oraz `↓` / `j` | przesuwa zaznaczenie (z autoprzewijaniem) |
-| `r` | odpowiedź z cytatem na zaznaczoną wiadomość |
+| `r` lub `→` | odpowiedź z cytatem na zaznaczoną wiadomość |
 | `Enter` lub `v` | obrazek: otwiera podgląd na cały ekran; bez obrazka: otwiera pierwszy link |
 | `o` | otwiera pierwszy link/załącznik w przeglądarce |
 | `p` | otwiera film/audio (lub pierwszy link) w odtwarzaczu z `config.player` (zapasowo przeglądarka) |
 | `s` | odsłania lub ponownie ukrywa spoilery w zaznaczonej wiadomości (odsłonięty spoiler jest wyświetlany kursywą) |
 | `1`–`9` | otwiera link o podanym numerze |
-| `Esc` | wychodzi z trybu wyboru |
+| `PgUp` `PgDn` | skok o stronę |
+| `←` lub `Esc` | wychodzi z trybu wyboru (wraca do pisania) |
 
 Ograniczenia odpowiedzi:
 - Odpowiedzieć można tylko na wiadomość potwierdzoną przez serwer (`msgid`). Świeżo wysłana wiadomość może jeszcze nie mieć identyfikatora — wtedy zobaczysz „tej wiadomości nie można jeszcze przypisać do odpowiedzi”; spróbuj za chwilę.
@@ -131,7 +148,7 @@ Ograniczenia odpowiedzi:
 - Klient IRC bez obsługi znacznika odpowiedzi (np. `irssi`) cytatu nie pokaże — widzi zwykłą wiadomość.
 - Zamiast cytatu możesz po prostu zacząć od nicka: wpisz kilka liter i `Tab`.
 
-## 8. Podgląd obrazka
+## 9. Podgląd obrazka
 
 Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem. Zmiana rozmiaru okna automatycznie przelicza wielkość podglądu.
 
@@ -141,16 +158,16 @@ Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem. Zmiana r
 | `o` | otwiera link w przeglądarce |
 | `p` | otwiera link w odtwarzaczu z `config.player` |
 
-## 9. Linki i prywatność obrazków
+## 10. Linki i prywatność obrazków
 
 - **Otwieranie linków (`o`, `p`, `1–9`):** akceptuje każdy poprawny adres `http://` lub `https://` bez spacji i znaków sterujących. Na macOS używa `open`, na natywnym Linuksie `xdg-open` (zapasowo `$BROWSER`), a na Windows/WSL `rundll32.exe`/`explorer.exe`. Wyjście procesu przeglądarki jest wyciszone, żeby nie psuć ekranu TUI.
 - **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki). Przekierowania są podążane tylko wtedy, gdy cel też należy do `poorchat.net` (maks. 3). Zasada jest wdrożona w kodzie, a jej ADR ([ADR-0009](adr/0009-cache-and-resource-limits.md)) czeka na akceptację; obrazki z innych hostów otwierasz ręcznie linkiem. Obrazki większe niż 4096 px w boku albo 16 Mpx, odpowiedzi powyżej 10 MiB i animacje ponad budżet są odrzucane lub ucinane; chwilowe błędy sieci są ponawiane po 30 s i po 2 min.
 
-## 10. Pasek stanu
+## 11. Pasek stanu
 
 Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pancernik (142)`), Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`), licznik `↓ N nowych` oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` (po 90 s ciszy, odpowiedź w 30 s) i wznawia połączenie. Połączenie ma limity czasu: DNS 10 s, TLS 10 s, rejestracja 30 s.
 
-## 11. Rozwiązywanie problemów
+## 12. Rozwiązywanie problemów
 
 | Komunikat | Co zrobić |
 |---|---|
@@ -169,14 +186,17 @@ Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pance
 | `serwer nie odpowiedział po logowaniu (timeout) — token zachowany, …` | serwer milczał 5 s; token nie jest kasowany, uruchom klienta ponownie |
 | `nie można wejść na #kanał: … (474)` | serwer odmówił wejścia na kanał (numeryki 403, 405, 471, 473–476, np. ban lub kanał tylko na zaproszenie) |
 | `rozłączono (timeout rejestracji), ponawiam za Ns` | serwer nie dokończył rejestracji w 30 s; klient próbuje ponownie |
+| brak dźwięku przy wzmiance | sprawdź `sound = true`, zainstaluj `pw-play`/`paplay`/`aplay` (Linux); w WSL2 wymagany jest dźwięk BEL w terminalu |
+| `Ctrl+G` nic nie robi | zmień `picker_key` w `config.toml` (inna litera a–z poza a, c, d, e, u, w); skrót może przechwytywać terminal lub system |
 
 ## Gdzie co leży
 
 | Plik | Po co |
 |---|---|
-| `~/.config/poorterm/config.toml` | kanał, login, `protocol`, `player`, `mouse`, opcjonalny `irc_log` |
+| `~/.config/poorterm/config.toml` | `channel`, `channels`, `picker_key`, `user`, `protocol`, `player`, `mouse`, `sound`, opcjonalny `irc_log` |
 | `~/.config/poorterm/env` | opcjonalne zmienne `POORTERM_*` (poza repo, prawa `600`) |
 | `~/.local/state/poorterm/token` | token logowania (prawa `600`, katalog `700`) |
+| `~/.local/state/poorterm/channels.txt` | kanały zapamiętane z poprzednich sesji |
 | `~/.cache/poorterm/` | cache obrazków, emotek i list JSON (automatycznie przycinany do 100 MiB) |
 
 Katalogi można zmienić zmiennymi `XDG_CONFIG_HOME`, `XDG_STATE_HOME` i `XDG_CACHE_HOME`.

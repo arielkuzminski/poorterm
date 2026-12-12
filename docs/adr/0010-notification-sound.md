@@ -35,3 +35,7 @@ Opcja **2 z BEL jako awaryjnym**:
 - Trzeba obsłużyć brak odtwarzacza (fallback na BEL) i błędy procesu bez wycieku.
 - Testy: generator fali (długość, zakres amplitudy), wybór zdarzenia (wzmianka, odpowiedź, PW, własna wiadomość, zwykła wiadomość), fallback.
 - Przed kodem: research 10 do statusu „zakończony” (pytania o włącznik `sounds` z `SETTINGS` i test zdarzenia na żywo) i ten ADR do *Accepted*.
+
+## Aneks (2026-12-12): stan wdrożenia
+- Odtwarzacze: macOS `afplay`; Linux `pw-play` (PipeWire), zapasowo `paplay` i `aplay -q`. PowerShell `SoundPlayer` (WSL2/Windows) **nie został wdrożony**: tam działa wyłącznie awaryjny BEL.
+- Między sygnałami obowiązuje odstęp 300 ms.

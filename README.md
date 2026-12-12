@@ -1,77 +1,194 @@
-# poorterm
+<div align="center">
 
-Lekki klient terminalowy dla [Poorchat](https://poorchat.net), który przenosi do terminala
-to, czego brakuje w zwykłym kliencie IRC: emotki, miniatury obrazków, odpowiedzi z cytatem,
-odznaki i podglądy linków — przy zużyciu RAM rzędu kilkudziesięciu MB.
+<img src="docs/assets/banner.svg" alt="poorterm — klient terminalowy dla Poorchat" width="100%">
 
-## Wymagania
+<br>
 
-- **Rust ≥ 1.88** (edycja 2024; `rust-version` w `Cargo.toml`)
-- **macOS:** Xcode Command Line Tools (`xcode-select --install`); zalecany terminal z grafiką: **Ghostty**, **Kitty**, **WezTerm** lub **iTerm2** (`Terminal.app` używa trybu półbloków i nazw tekstowych emotek).
-- **Linux:** kompilator C (`build-essential` / `gcc`) oraz `xdg-open` (pakiet `xdg-utils`) do otwierania linków; zalecane terminale: **Ghostty**, **Kitty**, **WezTerm**, **foot**, **Konsole**.
-- **WSL2 / Windows:** Windows Terminal ≥ 1.22 (Sixel).
+[![Rust](https://img.shields.io/badge/Rust-%E2%89%A5%201.88-dea584?logo=rust&logoColor=white)](Cargo.toml)
+[![Edycja](https://img.shields.io/badge/edycja-2024-orange)](Cargo.toml)
+[![Testy](https://img.shields.io/badge/testy-338%20przechodzi-brightgreen)](#-rozwój)
+[![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
+[![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
+[![Ostatni commit](https://img.shields.io/github/last-commit/arielkuzminski/poorterm?label=ostatni%20commit)](https://github.com/arielkuzminski/poorterm/commits/main)
+[![Gwiazdki](https://img.shields.io/github/stars/arielkuzminski/poorterm?style=flat&label=gwiazdki)](https://github.com/arielkuzminski/poorterm/stargazers)
 
-## Uruchomienie
+**Czat [Poorchat](https://poorchat.net) bez przeglądarki — z emotkami, miniaturami i odpowiedziami z cytatem, w kilkudziesięciu MB RAM.**
+
+[Szybki start](#-szybki-start) · [Funkcje](#-funkcje) · [Skróty](#-skróty-klawiszowe) · [Konfiguracja](#-konfiguracja) · [Tutorial](docs/tutorial.md) · [Dokumentacja](#-dokumentacja)
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/screenshot.svg" alt="Ilustracja interfejsu poorterm" width="760"><br>
+  <sub><i>Ilustracja poglądowa (nie zrzut ekranu): układ okna, odpowiedź z cytatem, podświetlona wzmianka i okno kanałów.</i></sub>
+</p>
+
+## ✨ Funkcje
+
+| | |
+|---|---|
+| 🖼️ **Grafika w terminalu** | emotki w linii tekstu i miniatury obrazków przez Kitty, iTerm2 lub Sixel; w innych terminalach półbloki Unicode i nazwy tekstowe emotek |
+| 🎞️ **Animacje** | GIF, APNG i animowany WebP w emotkach, miniaturach i dużym podglądzie |
+| 💬 **Odpowiedzi z cytatem** | wysyłanie i wyświetlanie; `→` odpowiada na wybraną wiadomość |
+| 🔔 **Wzmianki i dźwięk** | podświetlenie wiadomości do Ciebie oraz pipnięcie przy wzmiance, odpowiedzi i PW |
+| 📡 **Wiele kanałów** | okno kanałów (`Ctrl+G`), `/join`, zapamiętywanie kanałów między sesjami |
+| ⌨️ **Podpowiedzi** | `Tab` dopełnia nicki i emotki, przy kilku dopasowaniach otwiera listę |
+| 🏷️ **Odznaki i kolory** | rangi, kolory nicków (zbyt ciemne są rozjaśniane), formatowanie IRC, spoilery |
+| 🔗 **Linki i wideo** | otwieranie w przeglądarce (`o`) lub zewnętrznym odtwarzaczu (`p`, np. `mpv`) |
+| 📜 **Historia** | przewijanie i doczytywanie starszych wiadomości z REST |
+| 🔒 **Bezpieczeństwo** | token z prawami `600`, maskowany log IRC, obrazki wyłącznie z `*.poorchat.net` |
+
+## 📊 Projekt w liczbach
+
+| | |
+|---|---|
+| **~13,8 tys.** | wierszy kodu Rust |
+| **338** | testów jednostkowych |
+| **11** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
+| **11** | notatek badawczych ([research](docs/research/README.md)) |
+| **3** | systemy: macOS, Linux, WSL2/Windows |
+| **4** | protokoły grafiki: Kitty, iTerm2, Sixel, półbloki |
+
+## 📋 Wymagania
+
+- **Rust ≥ 1.88** (edycja 2024)
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`). Zalecane: **Ghostty**, **Kitty**, **WezTerm**, **iTerm2**. `Terminal.app` działa w trybie półbloków.
+- **Linux:** kompilator C (`build-essential` / `gcc`), `xdg-open` (`xdg-utils`) do linków, do dźwięku jeden z odtwarzaczy `pw-play`, `paplay` lub `aplay`. Zalecane: **Ghostty**, **Kitty**, **WezTerm**, **foot**, **Konsole**.
+- **WSL2 / Windows:** Windows Terminal ≥ 1.22 (Sixel). Dźwięk działa tam jako sygnał BEL terminala.
+
+| Terminal | Protokół | Sprawdzone na żywo |
+|---|---|---|
+| iTerm2 | iTerm2 | ✅ |
+| Terminal.app | półbloki | ✅ |
+| Kitty, Ghostty, WezTerm | Kitty | ⚠️ tylko z analizy kodu |
+| foot, Windows Terminal | Sixel | ⚠️ tylko z analizy kodu |
+
+Zgłoszenia z innych terminali są mile widziane (podaj nazwę terminala i `--protocol`).
+
+## 🚀 Szybki start
 
 ```bash
+git clone https://github.com/arielkuzminski/poorterm.git
+cd poorterm
 cargo run --release -- '#pancernik'
 ```
 
+Albo zainstaluj polecenie `poorterm`:
+
+```bash
+cargo install --path .
+poorterm '#pancernik'
+```
+
+Przy pierwszym uruchomieniu program zapyta o login i hasło na Poorchat, pobierze token sesji przez REST i zapisze go w `~/.local/state/poorterm/token` (prawa `600`). Można też użyć zmiennych `POORTERM_USER` i `POORTERM_PASSWORD`; nie są przekazywane procesom potomnym (przeglądarka, odtwarzacz).
+
 Opcje wiersza poleceń:
-- `#kanał` — nazwa kanału (domyślnie `#pancernik`)
-- `--protocol=<auto|kitty|iterm2|sixel|halfblocks>` — wymuszenie protokołu graficznego
 
-Przy pierwszym uruchomieniu program zapyta o login i hasło na Poorchat, pobierze token sesji przez REST i zapisze go w `~/.local/state/poorterm/token` (prawa `600`, zapis przez plik tymczasowy). Można też użyć zmiennych `POORTERM_USER` i `POORTERM_PASSWORD`; nie są one przekazywane procesom potomnym (przeglądarka, odtwarzacz).
+| Opcja | Znaczenie |
+|---|---|
+| `#kanał` | nazwa kanału (domyślnie `#pancernik`); ma pierwszeństwo przed `config.toml` |
+| `--protocol=<auto\|kitty\|iterm2\|sixel\|halfblocks>` | wymuszenie protokołu graficznego |
 
-## Konfiguracja (`~/.config/poorterm/config.toml`)
+## ⚙️ Konfiguracja
+
+Plik `~/.config/poorterm/config.toml` (albo `$XDG_CONFIG_HOME/poorterm/config.toml`). Wszystkie klucze są opcjonalne, a nieznane powodują błąd, więc literówka wychodzi od razu:
 
 ```toml
 channel = "#pancernik"
-channels = ["#pancernik", "#pancernik3", "#biedaczattv"] # kanały do okna wyboru; bieżący kanał też
-picker_key = "ctrl+g" # skrót okna kanałów (litera a–z poza a, c, d, e, u, w)
-user = "TwojNick"
-protocol = "auto" # auto | kitty | iterm2 | sixel | halfblocks
-player = ["mpv", "{url}"] # opcjonalny zewnętrzny odtwarzacz (klawisz p)
-mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wymaga wtedy Shift/Option)
-sound = true # pipnięcie przy wzmiance, odpowiedzi do mnie i PW (ADR-0010); false wycisza
-# irc_log = "/sciezka/do/irc.log" # opcjonalny log IRC (maskuje hasła i tokeny, prawa 600)
+channels = ["#pancernik", "#pancernik3", "#biedaczattv"] # kanały do okna wyboru
+picker_key = "ctrl+g"      # skrót okna kanałów (litera a–z poza a, c, d, e, u, w)
+user = "TwojNick"          # podpowiedź loginu przy pytaniu o hasło
+protocol = "auto"          # auto | kitty | iterm2 | sixel | halfblocks
+player = ["mpv", "{url}"]  # zewnętrzny odtwarzacz (klawisz p)
+mouse = false              # true: kółko myszy (zaznaczanie tekstu wymaga wtedy Shift/Option)
+sound = true               # pipnięcie przy wzmiance, odpowiedzi i PW (ADR-0010); false wycisza
+# irc_log = "/sciezka/do/irc.log" # log IRC (maskuje hasła i tokeny, prawa 600)
 ```
 
-## Skróty klawiszowe
+Pliki programu:
 
-- **Kanały:** `Ctrl+G` (zmienisz w `picker_key`) otwiera okno kanałów (wpisz filtr, `↑`/`↓` wybór, `Enter` przejdź, `Esc` zamknij). `/join #kanał` przechodzi na kanał od razu (bez `#` też działa); samo `/join` otwiera okno. Przejście opuszcza poprzedni kanał (`PART`), a jego bufor zostaje w pamięci. Kanały otwarte w ten sposób zapamiętują się w `~/.local/state/poorterm/channels.txt` i pojawiają się w oknie przy następnym uruchomieniu.
-- **Wpisywanie:** `Enter` wyślij, `←` przy pustym polu po wybraniu odpowiedzi (`→`/`r`) wraca do zaznaczenia tej wiadomości, `Tab`/`Shift+Tab` dopełnianie nicków i emotek (przy kilku dopasowaniach otwiera listę: `↑`/`↓` albo `Tab` wybiera, `Enter` wstawia, `Esc` zamyka), `Ctrl+W` usuń słowo, `Ctrl+A`/`Ctrl+E` początek/koniec linii, `/quit` lub `Ctrl+C` wyjście (Ctrl+C działa we wszystkich trybach). Wiadomość > 400 B jest wysyłana jako `BATCH multiline` tylko wtedy, gdy serwer ten cap uzgodnił; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejony tekst (bracketed paste) jest obcinany do 4096 B.
-- **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D` (oraz kółko myszy po włączeniu `mouse = true` w `config.toml`).
-- **Tryb wyboru wiadomości:** `↑` (przy pustym polu), `Alt+↑` lub `Ctrl+↑`:
-  - `↑`/`↓` lub `k`/`j` — wybór wiadomości (z autoprzewijaniem)
-  - `r` lub `→` — odpowiedz na wiadomość
-  - `Enter` / `v` — duży podgląd obrazka (albo otwarcie linku)
-  - `o` — otwórz link w przeglądarce (`1–9` dla konkretnego linku)
-  - `p` — otwórz film/audio w skonfigurowanym odtwarzaczu (`player`, zapasowo w przeglądarce)
-  - `s` — odsłoń/ukryj spoiler
-  - `←` lub `Esc` — powrót do pisania
+| Ścieżka | Zawartość |
+|---|---|
+| `~/.config/poorterm/config.toml` | konfiguracja |
+| `~/.local/state/poorterm/token` | token logowania |
+| `~/.local/state/poorterm/channels.txt` | kanały otwarte kiedyś przez `/join` lub okno kanałów |
+| `~/.cache/poorterm/` | cache obrazków i emotek (przycinany do 100 MiB) |
 
-## Wyróżnianie wiadomości
+## ⌨️ Skróty klawiszowe
 
-- **Własne wiadomości:** podkreślony nick (oraz podkreślony znak kontynuacji `›` przy kolejnych wiadomościach z rzędu).
-- **Wiadomości skierowane do Ciebie** (wzmianka nicka na granicach słowa lub odpowiedź na Twoją wiadomość): delikatne ciepłe podświetlenie tła całego wiersza.
+**Kanały**
 
-## Testy
+- `Ctrl+G` (zmienisz w `picker_key`) otwiera okno kanałów: wpisz filtr, `↑`/`↓` wybór, `Enter` przejdź, `Esc` zamknij.
+- `/join #kanał` przechodzi na kanał od razu (bez `#` też działa); samo `/join` otwiera okno. Przejście opuszcza poprzedni kanał (`PART`), a jego bufor zostaje w pamięci.
+
+**Wpisywanie**
+
+- `Enter` wyślij · `Ctrl+W` usuń słowo · `Ctrl+A` / `Ctrl+E` początek / koniec linii · `/quit` lub `Ctrl+C` wyjście (`Ctrl+C` działa we wszystkich trybach).
+- `Tab` / `Shift+Tab` dopełnia nicki i emotki. Przy kilku dopasowaniach otwiera listę: `↑`/`↓` lub `Tab` wybiera, `Enter` wstawia, `Esc` zamyka.
+- `←` w pustym polu odpowiedzi wraca do zaznaczenia tej wiadomości.
+- Wiadomość > 400 B idzie jako `BATCH multiline`, o ile serwer uzgodnił ten cap; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejka jest obcinana do 4096 B.
+
+**Przewijanie:** `PageUp` / `PageDown`, `Ctrl+U` / `Ctrl+D` oraz kółko myszy po włączeniu `mouse = true`.
+
+**Tryb wyboru wiadomości** (`↑` przy pustym polu, `Alt+↑` lub `Ctrl+↑`)
+
+| Klawisz | Działanie |
+|---|---|
+| `↑` `↓` / `k` `j` | wybór wiadomości (z autoprzewijaniem), `PageUp`/`PageDown` skaczą o stronę |
+| `r` lub `→` | odpowiedz na wiadomość |
+| `Enter` / `v` | duży podgląd obrazka (albo otwarcie linku) |
+| `o` (`1`–`9`) | otwórz link w przeglądarce (konkretny link po numerze) |
+| `p` | otwórz film lub audio w skonfigurowanym odtwarzaczu |
+| `s` | odsłoń / ukryj spoiler |
+| `←` lub `Esc` | powrót do pisania |
+
+## 🎨 Wyróżnianie wiadomości
+
+- **Własne wiadomości:** podkreślony nick (oraz podkreślony `›` przy kolejnych wiadomościach z rzędu).
+- **Wiadomości do Ciebie** (wzmianka nicka na granicach słowa lub odpowiedź na Twoją wiadomość): delikatne ciepłe podświetlenie całego wiersza.
+- **Dźwięk:** krótki syntetyczny „pip” generowany w kodzie (bez plików audio), odtwarzany przez `afplay` (macOS) albo `pw-play` / `paplay` / `aplay` (Linux); gdy brak odtwarzacza, sygnał BEL. Własne wiadomości i zwykły ruch na kanale nie pipczą.
+
+## 🧪 Rozwój
 
 ```bash
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-## Mapa dokumentów
+Projekt prowadzimy według zasad z [`CLAUDE.md`](CLAUDE.md): najpierw research w `docs/research/`, potem ADR w `docs/adr/`, dopiero potem kod. Identyfikatory w kodzie są po angielsku, dokumentacja po polsku.
+
+## 🗺️ Status
+
+| Etap | Stan |
+|---|---|
+| **v1** — czat, emotki, miniatury, odpowiedzi, historia | ✅ gotowe |
+| **M4** — animacje, linki i filmy w zewnętrznym odtwarzaczu | ✅ gotowe (weryfikacja w Ghostty/Kitty/WezTerm/foot/tmux czeka) |
+| Wiele kanałów, wzmianki i dźwięk | ✅ wdrożone (test dźwięku na żywo czeka) |
+| **M5** — ankiety, przypięte wiadomości, moderacja | 🔜 w planach |
+
+Szczegóły: [mapa drogowa](docs/roadmap.md) i [znane problemy](docs/known-issues.md).
+
+## 📚 Dokumentacja
 
 | Dokument | Po co |
 |---|---|
-| [Wizja](docs/vision.md) | problem, cele, nie-cele, ograniczenia |
-| [Architektura](docs/architecture.md) | szkic warstw klienta |
-| [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
-| [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |
 | [Tutorial](docs/tutorial.md) | obsługa klienta krok po kroku |
+| [Wizja](docs/vision.md) | problem, cele, nie-cele, ograniczenia |
+| [Architektura](docs/architecture.md) | warstwy klienta |
+| [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
 | [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo i świadome ograniczenia |
-| [ADR](docs/adr/) | zapis decyzji architektonicznych |
+| [ADR](docs/adr/) | zapis decyzji architektonicznych (11 sztuk) |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
+| [Wygląd klienta WWW](docs/ui-reference.md) | wzór interfejsu |
+| [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |
+
+## 🤝 Udział w projekcie
+
+Zgłoszenia błędów i pomysły (zwłaszcza raporty z terminali, których jeszcze nie sprawdziliśmy) dodawaj jako [issues](https://github.com/arielkuzminski/poorterm/issues). Nie wklejaj w nich tokenów, haseł ani nieoczyszczonych logów IRC.
+
+---
+
+<div align="center">
+<img src="docs/assets/logo.svg" alt="poorterm PT" width="64"><br>
+<sub>poorterm — mały klient, duży czat.</sub>
+</div>
