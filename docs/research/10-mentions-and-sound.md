@@ -65,6 +65,7 @@ Wtedy można napisać ADR i dopiero potem kod.
 - 2026-12-12, 02:54 (czas lokalny): **odpowiedź do mnie → dźwięk w WWW potwierdzony** (obserwacja użytkownika). Zdarzenie: wiadomość od bota `Pancernik` z `reply=` na moją wiadomość (log `cache/capture-20261212-0251.log`, 01:54:16 UTC, nick `hej` w logu IRC). Nie wiadomo, czy karta była aktywna: do ustalenia przy następnym teście.
   - Uwaga: nadawcą był bot właściciela kanału (potwierdzone przez `Trolita`, administratora `#pancernik3`), a nie zwykły użytkownik. Wiadomość zawierała odpowiedź, nie wzmiankę nicka.
 - 2026-12-12, po 01:57 UTC (czas lokalny, bez wpisu w logu): **wzmianka i odpowiedź od człowieka pipczą w WWW** (obserwacja użytkownika, do potwierdzenia wpisem w logu). Zgodne z kodem (`v` = wzmianka lub odpowiedź do mnie).
+- 2026-12-12, późniejszy wieczór (obserwacja użytkownika, kanał `#pancernik`, bez wpisu w logu, godzina i stan karty nieznane): **wzmianka `@Wotan91` od człowieka (ekslibris) pipnęła w WWW**. Potwierdza wynik z 01:57 na innym kanale.
 - 2026-12-12 (obserwacja użytkownika): **własna wzmianka (`@Wotan91` od Wotan91) nie pipczy**. Zgodne z kodem (`from.name != nick`), odpowiada na pytanie 3.
 - Otwarte do zamknięcia notatki: (a) wzmianka nicka od człowieka (test z `Trolitem`, sprawdzić godzinę w logu i w WWW), (b) czy karta w tle też pipnie, (c) czy serwer wysyła `SETTINGS` z `sounds` (w logu z 01:51 UTC na razie brak tej linii).
 
