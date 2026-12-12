@@ -51,4 +51,4 @@ Okno wyboru kanału (skrót + komenda `/join`) z listą dostępnych kanałów or
 
 
 ## Wpływ na ADR
-[ADR-0011](../adr/0011-channel-picker-and-completion-ui.md) (Proposed).
+[ADR-0011](../adr/0011-channel-picker-and-completion-ui.md) (Accepted).

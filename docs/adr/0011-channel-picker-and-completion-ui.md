@@ -1,6 +1,6 @@
 # ADR-0011: Okno wyboru kanału i lista podpowiedzi nicków
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-12)
 - **Data:** 2026-12-12
 - **Powiązany research:** [11 — lista kanałów i podpowiedzi nicków](../research/11-channel-list-and-completion.md), [02 — odpowiedzi](../research/02-replies.md)
 
