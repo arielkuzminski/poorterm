@@ -40,7 +40,7 @@ mouse = false # true włącza przewijanie kółkiem myszy (zaznaczanie tekstu wy
 - **Przewijanie:** `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D` (oraz kółko myszy po włączeniu `mouse = true` w `config.toml`).
 - **Tryb wyboru wiadomości:** `↑` (przy pustym polu), `Alt+↑` lub `Ctrl+↑`:
   - `↑`/`↓` lub `k`/`j` — wybór wiadomości (z autoprzewijaniem)
-  - `r` — odpowiedz na wiadomość
+  - `r` lub `→` — odpowiedz na wiadomość
   - `Enter` / `v` — duży podgląd obrazka (albo otwarcie linku)
   - `o` — otwórz link w przeglądarce (`1–9` dla konkretnego linku)
   - `p` — otwórz film/audio w skonfigurowanym odtwarzaczu (`player`, zapasowo w przeglądarce)

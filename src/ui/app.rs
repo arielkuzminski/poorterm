@@ -343,10 +343,10 @@ impl App {
     fn select_key(&mut self, key: KeyEvent, msg_id: &str) -> Vec<Action> {
         let keys = self.message_keys();
         let pos = keys.iter().position(|k| k == msg_id);
-        // Litery i cyfry działają tylko bez Ctrl/Alt (Ctrl+R itp. nie mogą wywołać akcji).
+        // Litery, cyfry i → działają tylko bez Ctrl/Alt (Ctrl+R itp. nie mogą wywołać akcji).
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let code = match key.code {
-            KeyCode::Char(_) if !plain => return Vec::new(),
+            KeyCode::Char(_) | KeyCode::Right if !plain => return Vec::new(),
             other => other,
         };
         match code {
@@ -369,7 +369,7 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('r') => {
+            KeyCode::Char('r') | KeyCode::Right => {
                 self.reply_to = Some(msg_id.to_string());
                 self.mode = Mode::Normal;
             }
@@ -556,6 +556,16 @@ mod tests {
         let actions = app.on_key(key(KeyCode::Enter), t0, 20);
         assert!(matches!(&actions[0], Action::SendLine(l) if l.contains(";+reply=m1 PRIVMSG")), "{actions:?}");
         assert!(app.reply_to.is_none());
+    }
+
+    #[test]
+    fn select_right_arrow_starts_reply() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 20);
+        app.on_key(key(KeyCode::Right), t0, 20);
+        assert_eq!(app.reply_to.as_deref(), Some("m1"));
+        assert_eq!(app.mode, Mode::Normal);
     }
 
     #[test]
