@@ -170,6 +170,7 @@ mod tests {
             gifter: None,
             attachments: vec![],
             embeds: vec![],
+            score: None,
         });
         m.touch();
         m

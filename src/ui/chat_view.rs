@@ -512,6 +512,7 @@ mod tests {
                 state: MessageState::Confirmed,
                 is_notice: false,
                 spoiler_revealed: false,
+                score: None,
                 rev: 0,
             };
             r.extend(layout_message(&m, i, false, &set, &opts, ""));

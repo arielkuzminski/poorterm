@@ -10,6 +10,9 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Odtwarzacze:** macOS `afplay`; Linux `pw-play`, `paplay`, `aplay`. W WSL2/Windows brak odtwarzacza, więc działa tylko BEL (bywa wyciszony przez terminal).
 - **Wyłączenie:** `sound = false` w `config.toml`.
 
+### Widok parzących wiadomości (24h) — wdrożony, do sprawdzenia na żywo
+- **Stan:** tryb `Mode::Hot` (`/hot`, `Ctrl+T`; [ADR-0012](adr/0012-hot-messages.md), *Proposed*) pokryty testami jednostkowymi (346 przechodzących testów), czeka na test na żywym czacie (m.in. zachowanie endpointu bez tokenu oraz strona poza zakresem).
+
 ### Kodowanie UTF-8 na Windowsie
 - **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.
 - **Do uzupełnienia:** objawy (które znaki, w jakiej powłoce).

@@ -10,21 +10,84 @@ use super::{
     layout::{LayoutCache, LayoutOpts, VisualRow},
 };
 use crate::{
-    model::{Channel, Message},
+    api::HotPage,
+    model::{Channel, Message, Timeline},
     poorchat::{decoder::ServerEvent, tags::AttachmentKind},
     text::{plain_text, strip_controls, urls_in_text},
 };
+
+/// Okno czasowe parzących wiadomości (w godzinach).
+pub const HOT_RANGE_HOURS: u32 = 24;
+
+/// Stan widoku parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`).
+pub struct HotView {
+    pub channel: String,
+    pub page: u32,
+    pub last_page: u32,
+    pub total: u32,
+    /// Numer strony aktualnie pobieranej w tle (`None`, gdy nic nie jest ładowane).
+    pub loading_page: Option<u32>,
+    pub error: Option<String>,
+    pub timeline: Timeline,
+    pub layout: LayoutCache,
+    pub scroll: Scroll,
+    pub selected: Option<String>,
+}
+
+impl HotView {
+    pub fn loading(channel: &str, page: u32) -> Self {
+        let page = page.max(1);
+        Self {
+            channel: channel.to_string(),
+            page,
+            last_page: page,
+            total: 0,
+            loading_page: Some(page),
+            error: None,
+            timeline: Timeline::new(),
+            layout: LayoutCache::new(),
+            scroll: Scroll::Bottom,
+            selected: None,
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading_page.is_some()
+    }
+
+    pub fn message_keys(&self) -> Vec<String> {
+        self.timeline.iter().filter_map(|m| m.id.clone()).collect()
+    }
+
+    fn selected_message(&self) -> Option<&Message> {
+        self.selected.as_deref().and_then(|id| self.timeline.get(id))
+    }
+
+    fn request_page(&mut self, page: u32) -> Vec<Action> {
+        self.loading_page = Some(page);
+        self.error = None;
+        vec![Action::LoadHot { page }]
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
     Normal,
     /// Wybrana wiadomość (klucz: `id` albo `label`).
     Select { msg_id: String },
-    /// Duży podgląd obrazka: klucz wiadomości, adres obrazka, strona do otwarcia i ewentualny
-    /// błąd pobrania (pokazywany zamiast „ładowanie…").
-    Preview { key: String, image_url: String, open_url: Option<String>, error: Option<String> },
+    /// Duży podgląd obrazka: klucz wiadomości, adres obrazka, strona do otwarcia, ewentualny
+    /// błąd pobrania oraz czy po zamknięciu wrócić do widoku parzących.
+    Preview {
+        key: String,
+        image_url: String,
+        open_url: Option<String>,
+        error: Option<String>,
+        from_hot: bool,
+    },
     /// Okno wyboru kanału (`Ctrl+G` domyślnie): wpisany filtr i zaznaczona pozycja listy.
     Channels { filter: String, idx: usize },
+    /// Widok parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`).
+    Hot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,7 +97,9 @@ pub enum Action {
     OpenUrl(String),
     OpenPlayer(String),
     LoadOlder,
+    LoadHot { page: u32 },
     FetchFull { key: String, url: String },
+    ClearScreen,
     Redraw,
     /// Przejście na inny kanał (IRC PART/JOIN i pobranie danych nowego kanału).
     SwitchChannel(String),
@@ -61,6 +126,25 @@ pub struct App {
     pub choices: Vec<String>,
     /// Litera `Ctrl+<litera>` otwierająca okno kanałów.
     pub picker_key: char,
+    /// Bieżący stan widoku parzących wiadomości (gdy był otwierany na aktualnym kanale).
+    pub hot: Option<HotView>,
+}
+
+/// Argument komendy `/hot` (`None`, gdy wiersz nie jest `/hot`). Zwraca numer strony (domyślnie 1).
+fn hot_argument(line: &str) -> Option<Result<u32, String>> {
+    if line == "/hot" {
+        return Some(Ok(1));
+    }
+    let arg = line.strip_prefix("/hot ")?.trim();
+    if arg.is_empty() {
+        return Some(Ok(1));
+    }
+    Some(
+        arg.parse::<u32>()
+            .ok()
+            .filter(|&n| n >= 1)
+            .ok_or_else(|| format!("niepoprawny numer strony: {arg}")),
+    )
 }
 
 /// Argument komendy `/join` (`None`, gdy wiersz nie jest `/join`). Pusty oznacza samo `/join`.
@@ -142,6 +226,7 @@ impl App {
             parked: HashMap::new(),
             choices: Vec::new(),
             picker_key: crate::config::DEFAULT_PICKER_KEY,
+            hot: None,
         }
     }
 
@@ -159,6 +244,7 @@ impl App {
         self.new_since_scroll = 0;
         self.reply_to = None;
         self.mode = Mode::Normal;
+        self.hot = None;
         // Żądanie starszej historii dotyczyło poprzedniego kanału; wynik i tak trafi do jego bufora.
         self.older_loading = false;
         // Pamięć układu jest kluczowana rewizją osi czasu, więc po zmianie bufora czyścimy ją.
@@ -181,6 +267,67 @@ impl App {
 
     fn open_channel_picker(&mut self) {
         self.mode = Mode::Channels { filter: String::new(), idx: 0 };
+    }
+
+    /// Otwiera widok parzących wiadomości z ostatnich 24h na wskazanej stronie.
+    pub fn open_hot(&mut self, page: u32) -> Vec<Action> {
+        let page = page.max(1);
+        self.completer.reset();
+        self.status.clear();
+        self.hot = Some(HotView::loading(&self.channel.name, page));
+        self.mode = Mode::Hot;
+        vec![Action::ClearScreen, Action::LoadHot { page }]
+    }
+
+    /// Wstawia pobraną stronę parzących (ignoruje spóźnioną odpowiedź z innego kanału/strony).
+    /// Zwraca `true`, gdy ekran jest w trybie parzących i wymaga wyczyszczenia z poprzednich obrazków.
+    pub fn apply_hot_page(&mut self, for_channel: &str, page: u32, result: Result<HotPage, String>) -> bool {
+        let Some(hot) = self.hot.as_mut() else {
+            return false;
+        };
+        if !hot.channel.eq_ignore_ascii_case(for_channel) || hot.loading_page != Some(page) {
+            return false;
+        }
+        hot.loading_page = None;
+        match result {
+            Ok(data) => {
+                let mut timeline = Timeline::new();
+                for item in &data.items {
+                    timeline.push(Message::from_history(item));
+                }
+                let first_key = timeline.iter().find_map(|m| m.id.clone());
+                hot.page = data.page;
+                hot.last_page = data.last_page;
+                hot.total = data.total;
+                hot.error = None;
+                hot.timeline = timeline;
+                hot.layout = LayoutCache::new();
+                hot.selected = first_key.clone();
+                hot.scroll = match first_key {
+                    Some(msg_id) => Scroll::Anchored { msg_id, row_offset: 0 },
+                    None => Scroll::Bottom,
+                };
+                matches!(self.mode, Mode::Hot)
+            }
+            Err(msg) => {
+                hot.error = Some(strip_controls(&msg));
+                false
+            }
+        }
+    }
+
+    /// Zwraca aktywne wiersze i stan przewijania (widok parzących albo główny czat).
+    pub fn active_rows_and_scroll(&mut self) -> (&[VisualRow], Scroll) {
+        if matches!(self.mode, Mode::Hot)
+            && let Some(hot) = self.hot.as_mut()
+        {
+            let scroll = hot.scroll.clone();
+            let rows = hot.layout.rows(&hot.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
+            return (rows, scroll);
+        }
+        let scroll = self.scroll.clone();
+        let rows = self.layout.rows(&self.channel.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
+        (rows, scroll)
     }
 
     /// Klawisze okna kanałów: `↑`/`↓` wybór, wpisywanie filtruje, `Enter` przechodzi, `Esc` zamyka.
@@ -315,7 +462,27 @@ impl App {
         if matches!(self.mode, Mode::Preview { .. }) {
             return Vec::new();
         }
+        if matches!(self.mode, Mode::Hot) {
+            self.scroll_hot(delta);
+            return Vec::new();
+        }
         self.scroll_page(delta)
+    }
+
+    fn scroll_hot(&mut self, delta: i32) {
+        let height = self.view_height;
+        if let Some(hot) = self.hot.as_mut() {
+            let rows = hot.layout.rows(&hot.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
+            hot.scroll = scroll_by(&hot.scroll, rows, delta, height);
+        }
+    }
+
+    fn ensure_hot_selected_visible(&mut self, msg_id: &str) {
+        let height = self.view_height;
+        if let Some(hot) = self.hot.as_mut() {
+            let rows = hot.layout.rows(&hot.timeline, &self.channel.emotes, &self.opts, &self.channel.my_nick);
+            hot.scroll = scroll_to_msg(&hot.scroll, rows, msg_id, height);
+        }
     }
 
     /// Pasek odpowiedzi: `↩ nick: tekst…`.
@@ -338,8 +505,11 @@ impl App {
         match self.mode.clone() {
             Mode::Normal => self.normal_key(key, now),
             Mode::Select { msg_id } => self.select_key(key, &msg_id),
-            Mode::Preview { key: msg_key, open_url, .. } => self.preview_key(key, &msg_key, open_url),
+            Mode::Preview { key: msg_key, open_url, from_hot, .. } => {
+                self.preview_key(key, &msg_key, open_url, from_hot)
+            }
             Mode::Channels { filter, idx } => self.channels_key(key, filter, idx),
+            Mode::Hot => self.hot_key(key),
         }
     }
 
@@ -368,6 +538,7 @@ impl App {
             }
             KeyCode::Enter => return self.submit(now),
             KeyCode::Char(c) if ctrl && c == self.picker_key => self.open_channel_picker(),
+            KeyCode::Char('t') if ctrl => return self.open_hot(1),
             KeyCode::Backspace => self.editor.backspace(),
             KeyCode::Delete => self.editor.delete(),
             // Pusta linia w trybie odpowiedzi: `←` wraca do zaznaczenia tej samej wiadomości.
@@ -458,6 +629,18 @@ impl App {
         if text.trim() == "/quit" {
             self.editor.take();
             return vec![Action::Quit];
+        }
+        if let Some(res) = hot_argument(text.trim()) {
+            return match res {
+                Ok(page) => {
+                    self.editor.take();
+                    self.open_hot(page)
+                }
+                Err(msg) => {
+                    self.status = msg;
+                    Vec::new()
+                }
+            };
         }
         if let Some(arg) = join_argument(text.trim()) {
             if arg.is_empty() {
@@ -581,25 +764,7 @@ impl App {
                     self.mode = Mode::Normal;
                     return Vec::new();
                 };
-                let urls = urls_of(&m);
-                match image_of(&m) {
-                    Some(image_url) => {
-                        let open_url = urls.first().cloned();
-                        self.mode = Mode::Preview {
-                            key: msg_id.to_string(),
-                            image_url: image_url.clone(),
-                            open_url,
-                            error: None,
-                        };
-                        return vec![Action::FetchFull { key: msg_id.to_string(), url: image_url }];
-                    }
-                    None => {
-                        self.mode = Mode::Normal;
-                        if let Some(url) = urls.first() {
-                            return vec![Action::OpenUrl(url.clone())];
-                        }
-                    }
-                }
+                return self.open_message_preview(msg_id, &m, false);
             }
             KeyCode::Char('o') => {
                 self.mode = Mode::Normal;
@@ -625,7 +790,7 @@ impl App {
         Vec::new()
     }
 
-    fn preview_key(&mut self, key: KeyEvent, msg_key: &str, open_url: Option<String>) -> Vec<Action> {
+    fn preview_key(&mut self, key: KeyEvent, msg_key: &str, open_url: Option<String>, from_hot: bool) -> Vec<Action> {
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let code = match key.code {
             KeyCode::Char(_) if !plain => return Vec::new(),
@@ -633,7 +798,11 @@ impl App {
         };
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
-                self.mode = Mode::Select { msg_id: msg_key.to_string() };
+                self.mode = if from_hot {
+                    Mode::Hot
+                } else {
+                    Mode::Select { msg_id: msg_key.to_string() }
+                };
                 vec![Action::Redraw]
             }
             KeyCode::Char('o') => match open_url {
@@ -646,6 +815,160 @@ impl App {
             },
             _ => Vec::new(),
         }
+    }
+
+    /// Otwiera duży podgląd obrazka wiadomości (lub pierwszy link, gdy nie ma obrazka).
+    fn open_message_preview(&mut self, msg_id: &str, m: &Message, from_hot: bool) -> Vec<Action> {
+        let urls = urls_of(m);
+        match image_of(m) {
+            Some(image_url) => {
+                let open_url = urls.first().cloned();
+                self.mode = Mode::Preview {
+                    key: msg_id.to_string(),
+                    image_url: image_url.clone(),
+                    open_url,
+                    error: None,
+                    from_hot,
+                };
+                vec![Action::FetchFull { key: msg_id.to_string(), url: image_url }]
+            }
+            None => {
+                if !from_hot {
+                    self.mode = Mode::Normal;
+                }
+                match urls.first() {
+                    Some(url) => vec![Action::OpenUrl(url.clone())],
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// Klawisze widoku parzących 24h: `↑`/`↓` wybór, `←`/`→` (`b`/`n`) strony, `Enter`/`v` podgląd, `Esc`/`q` wyjście.
+    fn hot_key(&mut self, key: KeyEvent) -> Vec<Action> {
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !alt;
+        match key.code {
+            KeyCode::Char('u') if ctrl => {
+                self.scroll_hot(-i32::from((self.view_height / 2).max(1)));
+                return Vec::new();
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.scroll_hot(i32::from((self.view_height / 2).max(1)));
+                return Vec::new();
+            }
+            KeyCode::PageUp => {
+                self.scroll_hot(-i32::from(self.view_height));
+                return Vec::new();
+            }
+            KeyCode::PageDown => {
+                self.scroll_hot(i32::from(self.view_height));
+                return Vec::new();
+            }
+            _ => {}
+        }
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let code = match key.code {
+            KeyCode::Char(_) | KeyCode::Left | KeyCode::Right if !plain => return Vec::new(),
+            other => other,
+        };
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.mode = Mode::Normal;
+                self.hot = None;
+                return vec![Action::ClearScreen];
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') => {
+                let delta = if matches!(code, KeyCode::Up | KeyCode::Char('k')) { -1 } else { 1 };
+                let next = self
+                    .hot
+                    .as_ref()
+                    .and_then(|hot| step_selection(&hot.message_keys(), hot.selected.as_deref(), delta));
+                if let Some(id) = next {
+                    if let Some(hot) = self.hot.as_mut() {
+                        hot.selected = Some(id.clone());
+                    }
+                    self.ensure_hot_selected_visible(&id);
+                }
+            }
+            KeyCode::Right | KeyCode::Char('n') | KeyCode::Char(']') => {
+                if let Some(hot) = self.hot.as_mut()
+                    && !hot.is_loading()
+                    && hot.page < hot.last_page
+                {
+                    let target = hot.page + 1;
+                    return hot.request_page(target);
+                }
+            }
+            KeyCode::Left | KeyCode::Char('b') | KeyCode::Char('[') => {
+                if let Some(hot) = self.hot.as_mut()
+                    && !hot.is_loading()
+                    && hot.page > 1
+                {
+                    let target = (hot.page - 1).min(hot.last_page.max(1));
+                    return hot.request_page(target);
+                }
+            }
+            KeyCode::Char('g') => {
+                if let Some(hot) = self.hot.as_mut()
+                    && !hot.is_loading()
+                {
+                    let target = hot.page;
+                    return hot.request_page(target);
+                }
+            }
+            KeyCode::Char('s') => {
+                if let Some(hot) = self.hot.as_mut()
+                    && let Some(id) = hot.selected.clone()
+                    && let Some(m) = hot.timeline.get_mut(&id)
+                {
+                    m.spoiler_revealed = !m.spoiler_revealed;
+                    m.touch();
+                }
+            }
+            KeyCode::Enter | KeyCode::Char('v') => {
+                let selected = self
+                    .hot
+                    .as_ref()
+                    .and_then(|hot| hot.selected_message().and_then(|m| m.id.clone().map(|id| (id, m.clone()))));
+                if let Some((msg_id, m)) = selected {
+                    return self.open_message_preview(&msg_id, &m, true);
+                }
+            }
+            KeyCode::Char('o') => {
+                if let Some(url) = self
+                    .hot
+                    .as_ref()
+                    .and_then(|hot| hot.selected_message())
+                    .and_then(|m| urls_of(m).into_iter().next())
+                {
+                    return vec![Action::OpenUrl(url)];
+                }
+            }
+            KeyCode::Char('p') => {
+                if let Some(url) = self
+                    .hot
+                    .as_ref()
+                    .and_then(|hot| hot.selected_message())
+                    .and_then(media_url_of)
+                {
+                    return vec![Action::OpenPlayer(url)];
+                }
+            }
+            KeyCode::Char(d @ '1'..='9') => {
+                let index = d as usize - '1' as usize;
+                if let Some(url) = self
+                    .hot
+                    .as_ref()
+                    .and_then(|hot| hot.selected_message())
+                    .and_then(|m| urls_of(m).into_iter().nth(index))
+                {
+                    return vec![Action::OpenUrl(url)];
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     /// Pasek stanu: kanał (z liczbą osób), nick, połączenie, nowe wiadomości, status.
@@ -667,6 +990,26 @@ impl App {
             parts.push(self.status.clone());
         }
         parts.join(" · ")
+    }
+}
+
+/// Wyznacza kolejny wybrany klucz listy (`delta < 0` w górę, `delta > 0` w dół).
+fn step_selection(keys: &[String], current: Option<&str>, delta: i32) -> Option<String> {
+    let pos = current.and_then(|s| keys.iter().position(|k| k == s));
+    if delta < 0 {
+        match pos {
+            Some(p) if p > 0 => Some(keys[p - 1].clone()),
+            None => keys.first().cloned(),
+            _ => None,
+        }
+    } else if delta > 0 {
+        match pos {
+            Some(p) if p + 1 < keys.len() => Some(keys[p + 1].clone()),
+            None => keys.first().cloned(),
+            _ => None,
+        }
+    } else {
+        None
     }
 }
 
@@ -962,7 +1305,13 @@ mod tests {
         assert_eq!(app.on_key(ctrl_c, t0, 20), vec![Action::Quit], "Normal");
         app.mode = Mode::Select { msg_id: "m1".into() };
         assert_eq!(app.on_key(ctrl_c, t0, 20), vec![Action::Quit], "Select");
-        app.mode = Mode::Preview { key: "m1".into(), image_url: "u".into(), open_url: None, error: None };
+        app.mode = Mode::Preview {
+            key: "m1".into(),
+            image_url: "u".into(),
+            open_url: None,
+            error: None,
+            from_hot: false,
+        };
         assert_eq!(app.on_key(ctrl_c, t0, 20), vec![Action::Quit], "Preview");
     }
 
@@ -992,6 +1341,7 @@ mod tests {
             image_url: "u".into(),
             open_url: Some("https://x.pl".into()),
             error: None,
+            from_hot: false,
         };
         for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
             for c in ['q', 'o', 'p'] {
@@ -1215,7 +1565,13 @@ mod tests {
     #[test]
     fn preview_error_is_stored_for_matching_key_only() {
         let mut app = app_with(&[]);
-        app.mode = Mode::Preview { key: "m1".into(), image_url: "u".into(), open_url: None, error: None };
+        app.mode = Mode::Preview {
+            key: "m1".into(),
+            image_url: "u".into(),
+            open_url: None,
+            error: None,
+            from_hot: false,
+        };
         app.set_preview_error("inny", "x");
         assert!(matches!(&app.mode, Mode::Preview { error: None, .. }));
         app.set_preview_error("m1", "HTTP 404\x1b[2J");
@@ -1238,6 +1594,163 @@ mod tests {
         let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :\x0304https://a.pl/x\x03 i (https://b.pl/y)."]);
         let m = app.channel.timeline.get_mut("m1").unwrap().clone();
         assert_eq!(urls_of(&m), vec!["https://a.pl/x".to_string(), "https://b.pl/y".to_string()]);
+    }
+
+    fn hot_sample_page(page: u32, last_page: u32) -> HotPage {
+        use crate::api::HistoryItem;
+        use crate::poorchat::tags::{Attachment, AttachmentKind, ImageRef};
+        let item = |id: &str, text: &str, score: i32, with_img: bool| HistoryItem {
+            id: id.into(),
+            is_notice: false,
+            text: text.into(),
+            nick: Some("nick1".into()),
+            user_id: Some(1),
+            color: Some((255, 100, 0)),
+            user_status: String::new(),
+            created_at: chrono::Utc::now(),
+            subscription: None,
+            gifter: None,
+            reply_to: None,
+            reply: None,
+            embeds: vec![],
+            attachments: if with_img {
+                vec![Attachment {
+                    id: "att1".into(),
+                    kind: AttachmentKind::Image,
+                    name: "pic.png".into(),
+                    url: "https://cdn.poorchat.net/attachments/24/x/pic.png".into(),
+                    size: 100,
+                    image: Some(ImageRef {
+                        url: "https://cdn.poorchat.net/attachments/24/x/pic.png".into(),
+                        signed_url: None,
+                        width: 200,
+                        height: 200,
+                    }),
+                }]
+            } else {
+                vec![]
+            },
+            score: Some(score),
+        };
+        HotPage {
+            page,
+            last_page,
+            total: 40,
+            items: vec![
+                item(&format!("h{page}-1"), "pierwsza ||tajne|| https://example.com/1", 22, true),
+                item(&format!("h{page}-2"), "druga", 10, false),
+            ],
+        }
+    }
+
+    #[test]
+    fn hot_command_and_shortcut_open_and_navigate() {
+        let t0 = Instant::now();
+        let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+        let mut app = app_with(&[]);
+
+        // /hot 0 odrzuca niepoprawny numer strony i zostawia wpis do poprawy.
+        app.editor.insert_str("/hot 0");
+        assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.editor.text(), "/hot 0");
+        assert!(app.status.contains("niepoprawny numer strony"), "{}", app.status);
+        app.editor.take();
+
+        // /hot 2 otwiera widok na stronie 2.
+        app.editor.insert_str("/hot 2");
+        let actions = app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(app.mode, Mode::Hot);
+        assert_eq!(actions, vec![Action::ClearScreen, Action::LoadHot { page: 2 }]);
+
+        // Spóźniona odpowiedź dla innego kanału lub strony jest ignorowana.
+        assert!(!app.apply_hot_page("#inny", 2, Ok(hot_sample_page(2, 3))));
+        assert!(!app.apply_hot_page("#pancernik", 1, Ok(hot_sample_page(1, 3))));
+        assert!(app.hot.as_ref().unwrap().is_loading());
+
+        // Właściwa odpowiedź ładuje stronę i zaznacza pierwszą wiadomość.
+        assert!(app.apply_hot_page("#pancernik", 2, Ok(hot_sample_page(2, 3))));
+        let hot = app.hot.as_ref().unwrap();
+        assert!(!hot.is_loading());
+        assert_eq!(hot.loading_page, None);
+        assert_eq!(hot.page, 2);
+        assert_eq!(hot.selected.as_deref(), Some("h2-1"));
+        assert_eq!(hot.total, 40);
+
+        // Strzałka w dół przesuwa zaznaczenie, w górę wraca.
+        app.on_key(key(KeyCode::Down), t0, 20);
+        assert_eq!(app.hot.as_ref().unwrap().selected.as_deref(), Some("h2-2"));
+        app.on_key(key(KeyCode::Up), t0, 20);
+        assert_eq!(app.hot.as_ref().unwrap().selected.as_deref(), Some("h2-1"));
+
+        // `s` przełącza spoiler zaznaczonej wiadomości.
+        app.on_key(key(KeyCode::Char('s')), t0, 20);
+        assert!(app.hot.as_ref().unwrap().timeline.get("h2-1").unwrap().spoiler_revealed);
+
+        // Enter otwiera podgląd obrazka z powrotem do Hot (`from_hot: true`).
+        let actions = app.on_key(key(KeyCode::Enter), t0, 20);
+        assert!(matches!(app.mode, Mode::Preview { from_hot: true, .. }));
+        assert!(matches!(actions.as_slice(), [Action::FetchFull { key, .. }] if key == "h2-1"));
+        let actions = app.on_key(key(KeyCode::Esc), t0, 20);
+        assert_eq!(app.mode, Mode::Hot);
+        assert_eq!(actions, vec![Action::Redraw]);
+
+        // Błąd przejścia na stronę 3 zachowuje aktualną stronę 2 i treść.
+        let actions = app.on_key(key(KeyCode::Right), t0, 20);
+        assert_eq!(actions, vec![Action::LoadHot { page: 3 }]);
+        assert_eq!(app.hot.as_ref().unwrap().page, 2);
+        assert_eq!(app.hot.as_ref().unwrap().loading_page, Some(3));
+        assert!(app.on_key(key(KeyCode::Right), t0, 20).is_empty());
+        assert!(!app.apply_hot_page("#pancernik", 3, Err("timeout".into())));
+        let hot = app.hot.as_ref().unwrap();
+        assert_eq!(hot.page, 2);
+        assert_eq!(hot.loading_page, None);
+        assert_eq!(hot.error.as_deref(), Some("timeout"));
+        assert!(hot.timeline.get("h2-1").is_some());
+
+        // Udane przejście na stronę 3; na ostatniej stronie `→` nic nie robi; `←` cofa do 2.
+        assert_eq!(app.on_key(key(KeyCode::Right), t0, 20), vec![Action::LoadHot { page: 3 }]);
+        assert!(app.apply_hot_page("#pancernik", 3, Ok(hot_sample_page(3, 3))));
+        assert_eq!(app.hot.as_ref().unwrap().page, 3);
+        assert!(app.on_key(key(KeyCode::Right), t0, 20).is_empty());
+        assert_eq!(app.on_key(key(KeyCode::Left), t0, 20), vec![Action::LoadHot { page: 2 }]);
+        assert_eq!(app.hot.as_ref().unwrap().page, 3);
+
+        // Esc w trakcie ładowania wraca do Normal i czyści stan `hot`; spóźniona odpowiedź jest ignorowana.
+        let actions = app.on_key(key(KeyCode::Esc), t0, 20);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(actions, vec![Action::ClearScreen]);
+        assert!(app.hot.is_none());
+        assert!(!app.apply_hot_page("#pancernik", 2, Ok(hot_sample_page(2, 3))));
+        assert!(app.hot.is_none());
+
+        // Gdy otwarto stronę poza zakresem (np. 999 przy last_page=32), `←` cofa od razu do 32.
+        assert_eq!(app.open_hot(999), vec![Action::ClearScreen, Action::LoadHot { page: 999 }]);
+        assert!(app.apply_hot_page(
+            "#pancernik",
+            999,
+            Ok(HotPage { page: 999, last_page: 32, total: 783, items: Vec::new() }),
+        ));
+        assert_eq!(app.on_key(key(KeyCode::Left), t0, 20), vec![Action::LoadHot { page: 32 }]);
+        assert_eq!(app.on_key(key(KeyCode::Esc), t0, 20), vec![Action::ClearScreen]);
+
+        // Ctrl+T otwiera stronę 1, a zmiana kanału czyści stan Hot.
+        let actions = app.on_key(ctrl_t, t0, 20);
+        assert_eq!(app.mode, Mode::Hot);
+        assert_eq!(actions, vec![Action::ClearScreen, Action::LoadHot { page: 1 }]);
+        app.enter_channel("#inny");
+        assert!(app.hot.is_none());
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn custom_picker_key_t_wins_over_hot_shortcut() {
+        let mut app = app_with(&[]);
+        app.picker_key = 't';
+        let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+        let actions = app.on_key(ctrl_t, Instant::now(), 20);
+        assert!(actions.is_empty());
+        assert!(matches!(app.mode, Mode::Channels { .. }));
     }
 
 }

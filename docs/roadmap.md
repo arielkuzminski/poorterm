@@ -6,13 +6,13 @@
 | **v1 — Czat z obrazkami i emotkami** (dawne M1+M2+M3, decyzja użytkownika 2026-12-05) | połączenie, logowanie (LOGIN → token), wiadomości i odpowiedzi z cytatem w obie strony, kolory nicków, odznaki znakami, historia z REST, **emotki 1-wierszowe (statyczna klatka)**, **miniatury załączników i karty linków (≤ 6 wierszy) z dużym podglądem i otwieraniem w przeglądarce**, jeden kanał | godzina czatu na `#pancernik` bez przeglądarki, przewijanie bez śmieci, RAM < 50 MB — [projekt](superpowers/specs/2026-12-05-poorterm-v1-design.md) |
 | **M4 — Animacje i filmy** | animowane emotki i GIF-y, odtwarzacz filmów (MPC-HC + `yt-dlp`) | klawisz na wiadomości z linkiem YouTube otwiera film (na Windowsie, macOS i Linuksie) |
 | **M4.5 — Wzmianki, dźwięk, wiele kanałów** ✅ (2026-12-12) | pipnięcie przy wzmiance, odpowiedzi do mnie i PW ([ADR-0010](adr/0010-notification-sound.md)); okno kanałów, `/join`, lista podpowiedzi nicków ([ADR-0011](adr/0011-channel-picker-and-completion-ui.md)) | przełączanie kanałów bez restartu, pip na wzmiankę |
-| **M5 — Funkcje kanału** | ankiety (z głosowaniem), przypięte wiadomości, status, czyszczenie czatu, blokady | ankieta z przeglądarki jest widoczna i można zagłosować |
+| **M5 — Funkcje kanału** | ankiety (z głosowaniem), przypięte wiadomości, status, czyszczenie czatu, blokady, parzące wiadomości (24h, [ADR-0012](adr/0012-hot-messages.md)) | ankieta z przeglądarki jest widoczna i można zagłosować |
 
 ## Zależności
 - v1 wymaga researchu 01–06, 08, 09 oraz ADR-0002, 0003, 0005, 0006 (wszystkie spełnione).
 - M4 wymaga researchu 05 oraz ADR-0004 i ADR-0008 (*Accepted*, 2026-12-11); wieloplatformowość: ADR-0007 (*Accepted*); polityka cache i limitów: ADR-0009 (*Proposed*).
 - M4.5 wymaga researchu 10 (w toku; dźwięk wdrożony decyzją właściciela) i 11 oraz ADR-0010, 0011 (*Accepted*, 2026-12-12).
-- M5 wymaga researchu 07.
+- M5 wymaga researchu 07 i 12.
 
 ## Stan M4 (2026-12-11)
 - **Zrobione:** odtwarzanie animacji GIF, APNG i animowanego WebP w emotkach, miniaturach i podglądzie ([ADR-0008](adr/0008-animations.md), *Accepted*); otwieranie linków i filmów jednym klawiszem (`o`, `p`, `config.player`; [ADR-0004](adr/0004-video-and-stream-handling.md)); wieloplatformowy `opener` ([ADR-0007](adr/0007-cross-platform-macos-linux.md)).

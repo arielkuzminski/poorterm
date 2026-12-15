@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::{
-    api::{ChannelInfo, HistoryItem},
+    api::{ChannelInfo, HistoryItem, HotPage},
     irc::session::Caps,
     media::AnimatedProtocol,
     poorchat::{decoder::ServerEvent, tags::EmoteDef},
@@ -69,6 +69,7 @@ pub enum DataEvent {
     Channel { for_channel: String, result: Result<ChannelInfo, String> },
     History { for_channel: String, result: Result<Vec<HistoryItem>, String> },
     Older { for_channel: String, result: Result<Vec<HistoryItem>, String> },
+    Hot { for_channel: String, page: u32, result: Result<HotPage, String> },
     Emotes { for_channel: String, global: Vec<EmoteDef>, channel: Vec<EmoteDef> },
 }
 

@@ -90,6 +90,8 @@ pub struct Message {
     pub state: MessageState,
     pub is_notice: bool,
     pub spoiler_revealed: bool,
+    /// Bilans głosów (ustawiany w widoku parzących wiadomości).
+    pub score: Option<i32>,
     /// Podbijany przy każdej zmianie; unieważnia cache układu.
     pub rev: u64,
 }
@@ -115,6 +117,7 @@ impl Message {
             state: MessageState::Confirmed,
             is_notice: l.is_notice,
             spoiler_revealed: false,
+            score: None,
             rev: 0,
         }
     }
@@ -141,6 +144,7 @@ impl Message {
             state: MessageState::Confirmed,
             is_notice: h.is_notice,
             spoiler_revealed: false,
+            score: h.score,
             rev: 0,
         }
     }
