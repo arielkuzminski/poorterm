@@ -1,6 +1,6 @@
 # ADR-0012: Przeglądanie parzących wiadomości (24h)
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-16)
 - **Data:** 2026-12-15
 - **Powiązany research:** [12 — parzące wiadomości](../research/12-hot-messages.md)
 
@@ -24,6 +24,8 @@ Chcemy udostępnić ten widok w `poorterm` bez rozbudowywania kodu renderowania 
 - Bezpieczeństwo wątków: zapytanie HTTP w tle, ignorowanie spóźnionych odpowiedzi po zmianie kanału/strony, panika nie blokuje stanu ładowania.
 
 ## Decyzja
+Zaakceptowana 2026-12-16 po wdrożeniu (PR #2); funkcja działa zgodnie z opisem poniżej.
+
 Propozycja: **opcja 1** — osobny pełnoekranowy tryb `Mode::Hot`:
 
 - **API (`src/api.rs`):** `hot_messages(http, channel_id, range_hours, page, token)` wywołuje `GET /api/channels/<id>/messages/hot?range=24&page=<n>` z opcjonalnym nagłówkiem `Authorization`. Zwraca `HotPage { page, last_page, total, items }`. `HistoryItem` i `Message` dostają opcjonalne pole `score: Option<i32>` (suma `votes[*].vote`, wyłącznie dla `/messages/hot`; zwykła historia ma `None`).
