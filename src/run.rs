@@ -45,7 +45,7 @@ use crate::{
     sound::{self, Pip},
     ui::{
         self,
-        app::{Action, App, Mode},
+        app::{Action, App, HOT_RANGE_HOURS, Mode},
         chat_view::{missing_images, next_anim_delay, visible_range},
         layout::LayoutOpts,
     },
@@ -229,8 +229,7 @@ fn visible_anim_delay(
         return preview.and_then(|p| p.next_change_in(elapsed));
     }
     let height = app.view_height;
-    let scroll = app.scroll.clone();
-    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
+    let (rows, scroll) = app.active_rows_and_scroll();
     let range = visible_range(&scroll, rows, height);
     next_anim_delay(rows, range, images, elapsed)
 }
@@ -326,7 +325,9 @@ fn event_loop(
                 }
                 AppEvent::Data(data) => {
                     dirty = true;
-                    handle_data(data, app, ctx);
+                    if handle_data(data, app, ctx) {
+                        let _ = terminal.clear();
+                    }
                 }
                 AppEvent::Image(ready) => {
                     dirty = true;
@@ -464,9 +465,39 @@ fn handle_action(
             (None, _, _) => app.status = String::from("starsza historia wymaga logowania tokenem"),
             _ => {}
         },
+        Action::LoadHot { page } => match app.channel.id {
+            Some(id) => {
+                let http = Arc::clone(&ctx.http);
+                let tx = ctx.tx.clone();
+                let token = ctx.token.as_ref().map(|t| SecretString::from(t.expose_secret().to_string()));
+                let for_channel = app.channel.name.clone();
+                thread::spawn(move || {
+                    load_hot_job(
+                        http.as_ref(),
+                        id,
+                        HOT_RANGE_HOURS,
+                        page,
+                        token.as_ref().map(ExposeSecret::expose_secret),
+                        &tx,
+                        for_channel,
+                    );
+                });
+            }
+            None => {
+                let for_channel = app.channel.name.clone();
+                app.apply_hot_page(
+                    &for_channel,
+                    page,
+                    Err(String::from("brak id kanału — poczekaj na połączenie i naciśnij g")),
+                );
+            }
+        },
         Action::FetchFull { key, url } => {
             let full_key = format!("full:{key}");
             submit_full(ctx, full_key, url, app.opts.font);
+        }
+        Action::ClearScreen => {
+            let _ = terminal.clear();
         }
         Action::Redraw => {
             let _ = terminal.clear();
@@ -560,7 +591,7 @@ fn channel_mut<'a>(app: &'a mut App, name: &str) -> Option<&'a mut Channel> {
     }
 }
 
-fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
+fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
     match data {
         DataEvent::Channel { for_channel, result } => {
             let active = is_active(app, &for_channel);
@@ -573,6 +604,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
                 Err(e) if active => app.status = format!("kanał: {e}"),
                 Err(_) => {}
             }
+            false
         }
         DataEvent::History { for_channel, result } => {
             let active = is_active(app, &for_channel);
@@ -586,6 +618,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
                 Err(e) if active => app.status = format!("historia: {e}"),
                 Err(_) => {}
             }
+            false
         }
         DataEvent::Older { for_channel, result } => {
             let active = is_active(app, &for_channel);
@@ -603,19 +636,21 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
                 Err(e) if active => app.status = format!("starsza historia: {e}"),
                 Err(_) => {}
             }
+            false
         }
+        DataEvent::Hot { for_channel, page, result } => app.apply_hot_page(&for_channel, page, result),
         DataEvent::Emotes { for_channel, global, channel } => {
             if !is_active(app, &for_channel) {
                 if let Some(ch) = channel_mut(app, &for_channel) {
                     ch.emotes.set_global(global);
                     ch.emotes.set_channel(channel);
                 }
-                return;
+                return false;
             }
             app.channel.emotes.set_global(global);
             app.channel.emotes.set_channel(channel);
             if !app.opts.emotes_as_images {
-                return;
+                return false;
             }
             let font = app.opts.font;
             let jobs: Vec<(String, String, String)> = app
@@ -630,6 +665,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) {
                     submit_image(ctx, Priority::Background, url, JobKind::Emote { file, font });
                 }
             }
+            false
         }
     }
 }
@@ -715,10 +751,9 @@ fn mark_failed(images: &mut ImageStore, key: &str, error: &ImageError) {
 /// Zgłasza do puli pobranie i zakodowanie obrazków widocznych na ekranie, których brakuje.
 fn request_visible_images(app: &mut App, images: &ImageStore, ctx: &mut Ctx) {
     let height = app.view_height;
-    let scroll = app.scroll.clone();
     let font = app.opts.font;
     let width = app.opts.width;
-    let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
+    let (rows, scroll) = app.active_rows_and_scroll();
     let range = visible_range(&scroll, rows, height);
     for (key, url) in missing_images(rows, range, images, font.1) {
         if !ctx.inflight.insert(key.clone()) {
@@ -850,6 +885,29 @@ fn load_older_job(
     })
     .unwrap_or_else(|detail| Err(format!("panika wątku historii: {detail}")));
     let _ = tx.send(AppEvent::Data(DataEvent::Older { for_channel, result }));
+}
+
+/// Pobiera stronę parzących wiadomości; ZAWSZE wysyła `Hot` (także po panice),
+/// żeby wskaźnik ładowania nie został włączony na stałe.
+fn load_hot_job(
+    http: &dyn Http,
+    id: u64,
+    range_hours: u32,
+    page: u32,
+    token: Option<&str>,
+    tx: &mpsc::Sender<AppEvent>,
+    for_channel: String,
+) {
+    let result = crate::text::catch_panic(|| {
+        api::hot_messages(http, id, range_hours, page, token).map_err(|e| match e {
+            NetError::Status(401 | 403) if token.is_none() => {
+                String::from("parzące wiadomości wymagają logowania tokenem")
+            }
+            other => other.to_string(),
+        })
+    })
+    .unwrap_or_else(|detail| Err(format!("panika wątku parzących: {detail}")));
+    let _ = tx.send(AppEvent::Data(DataEvent::Hot { for_channel, page, result }));
 }
 
 /// Pobiera kanał, historię i listy emotek w jednym wątku (REST, bez logowania).
@@ -1412,5 +1470,46 @@ mod tests {
             Some((8, 16))
         );
         assert_eq!(parse_iterm2_cell_size("\x1b[?62;4c"), None);
+    }
+
+    #[test]
+    fn load_hot_job_always_emits_event_on_auth_error_and_panic() {
+        struct AuthErrorHttp;
+        impl Http for AuthErrorHttp {
+            fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                Ok(crate::net::HttpResponse { status: 401, headers: vec![], body: Vec::new() })
+            }
+            fn post_json(&self, _: &str, _: &serde_json::Value, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                unreachable!()
+            }
+        }
+        struct PanicHttp;
+        impl Http for PanicHttp {
+            fn get(&self, _: &str, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                panic!("awaria");
+            }
+            fn post_json(&self, _: &str, _: &serde_json::Value, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                unreachable!()
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        load_hot_job(&AuthErrorHttp, 24, 24, 1, None, &tx, "#pancernik".into());
+        match rx.recv().unwrap() {
+            AppEvent::Data(DataEvent::Hot { for_channel, page, result: Err(msg) }) => {
+                assert_eq!(for_channel, "#pancernik");
+                assert_eq!(page, 1);
+                assert!(msg.contains("logowania tokenem"), "{msg}");
+            }
+            _ => panic!("oczekiwano błędu Hot"),
+        }
+
+        load_hot_job(&PanicHttp, 24, 24, 2, Some("tok"), &tx, "#pancernik".into());
+        match rx.recv().unwrap() {
+            AppEvent::Data(DataEvent::Hot { page: 2, result: Err(msg), .. }) => {
+                assert!(msg.contains("panika wątku parzących"), "{msg}");
+            }
+            _ => panic!("oczekiwano błędu po panice"),
+        }
     }
 }

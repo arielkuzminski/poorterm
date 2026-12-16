@@ -35,6 +35,17 @@ pub struct HistoryItem {
     pub gifter: Option<Gifter>,
     pub attachments: Vec<Attachment>,
     pub embeds: Vec<Embed>,
+    /// Bilans głosów (np. `+22` w parzących wiadomościach); `None` w zwykłej historii.
+    pub score: Option<i32>,
+}
+
+/// Strona parzących wiadomości (`GET /api/channels/<id>/messages/hot?range=24&page=<n>`).
+#[derive(Clone, Debug)]
+pub struct HotPage {
+    pub page: u32,
+    pub last_page: u32,
+    pub total: u32,
+    pub items: Vec<HistoryItem>,
 }
 
 /// Nazwa kanału do zapytania: bez `#`, tylko bezpieczne znaki (bez kodowania w adresie).
@@ -85,11 +96,17 @@ pub fn channel_info(http: &dyn Http, name: &str) -> Result<ChannelInfo, NetError
 /// Wpisy historii; wpis z błędną strukturą jest pomijany, nie przerywa całej listy.
 fn parse_history(data: &Value) -> Vec<HistoryItem> {
     data.as_array()
-        .map(|items| items.iter().filter_map(parse_history_item).collect())
+        .map(|items| items.iter().filter_map(|v| parse_history_item(v, false)).collect())
         .unwrap_or_default()
 }
 
-fn parse_history_item(v: &Value) -> Option<HistoryItem> {
+fn parse_votes_score(v: &Value) -> Option<i32> {
+    let arr = v.get("votes")?.as_array()?;
+    let sum: i64 = arr.iter().filter_map(|x| x.get("vote").and_then(Value::as_i64)).sum();
+    Some(sum.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
+
+fn parse_history_item(v: &Value, with_score: bool) -> Option<HistoryItem> {
     let id = v.get("id")?.as_str()?.to_string();
     let created_at = v
         .get("created_at")?
@@ -125,8 +142,51 @@ fn parse_history_item(v: &Value) -> Option<HistoryItem> {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(parse_embed_value).collect())
             .unwrap_or_default(),
+        score: if with_score { parse_votes_score(v).or(Some(0)) } else { None },
         id,
     })
+}
+
+/// Parzące wiadomości z ostatnich `range_hours` godzin (`GET /api/channels/<id>/messages/hot`).
+pub fn hot_messages(
+    http: &dyn Http,
+    channel_id: u64,
+    range_hours: u32,
+    page: u32,
+    token: Option<&str>,
+) -> Result<HotPage, NetError> {
+    let page = page.max(1);
+    let url = format!("{API}/channels/{channel_id}/messages/hot?range={range_hours}&page={page}");
+    let body = get_json(http, &url, token)?;
+    parse_hot_page(&body, page)
+}
+
+fn parse_hot_page(body: &Value, fallback_page: u32) -> Result<HotPage, NetError> {
+    let items: Vec<HistoryItem> = body
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| NetError::BadContent(String::from("brak listy data w odpowiedzi parzących")))?
+        .iter()
+        .filter_map(|v| parse_history_item(v, true))
+        .collect();
+    let page = body
+        .get("current_page")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(fallback_page);
+    let last_page = body
+        .get("last_page")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(page);
+    let total = body
+        .get("total")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(items.len() as u32);
+    Ok(HotPage { page, last_page, total, items })
 }
 
 /// Ostatnie 50 wiadomości kanału (bez logowania).
@@ -322,5 +382,101 @@ mod tests {
         assert_eq!(list[0].name, "Kappa");
         assert_eq!(emote_url("Kappa.png"), "https://static.poorchat.net/emoticons/Kappa.png/1x");
         assert_eq!(emote_url_for_height("Kappa.png", 40), "https://static.poorchat.net/emoticons/Kappa.png/2x");
+    }
+
+    const HOT_PAGE: &str = r##"{
+      "current_page": 1,
+      "last_page": 12,
+      "per_page": 25,
+      "total": 290,
+      "data": [
+        {
+          "id": "h1",
+          "type": "PRIVMSG",
+          "message": "gorąca wiadomość",
+          "user": {"id": 10, "name": "nick1"},
+          "user_color": "#0080FF",
+          "user_status": "h,v",
+          "created_at": "2026-12-15T21:25:29.000000Z",
+          "tags": {"poorchat.net/subscription": "{\"months\": 12, \"badge\": null}"},
+          "parent": {"id": "p1", "user": {"name": "nick2"}, "message": "pytanie"},
+          "attachments": [],
+          "embeds": [],
+          "votes": [
+            {"user_id": 1, "vote": 1},
+            {"user_id": 2, "vote": 1},
+            {"user_id": 3, "vote": -1}
+          ]
+        },
+        {
+          "id": "h2",
+          "type": "PRIVMSG",
+          "message": "bez tagów obiektowych",
+          "user": {"id": 11, "name": "nick2"},
+          "user_color": "#00FFFF",
+          "user_status": "",
+          "created_at": "2026-12-15T20:00:00.000000Z",
+          "tags": [],
+          "parent": null,
+          "attachments": [],
+          "embeds": [],
+          "votes": []
+        }
+      ]
+    }"##;
+
+    #[test]
+    fn hot_messages_parses_page_and_net_votes() {
+        struct Spy {
+            seen_url: Mutex<String>,
+            seen_headers: Mutex<Vec<(String, String)>>,
+        }
+        impl Http for Spy {
+            fn get(&self, u: &str, h: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                *self.seen_url.lock().unwrap() = u.to_string();
+                self.seen_headers
+                    .lock()
+                    .unwrap()
+                    .extend(h.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+                Ok(crate::net::HttpResponse { status: 200, headers: vec![], body: HOT_PAGE.as_bytes().to_vec() })
+            }
+            fn post_json(&self, _: &str, _: &Value, _: &[(&str, &str)]) -> Result<crate::net::HttpResponse, NetError> {
+                unreachable!()
+            }
+        }
+        let spy = Spy { seen_url: Mutex::new(String::new()), seen_headers: Mutex::new(Vec::new()) };
+        let page = hot_messages(&spy, 24, 24, 0, Some("tok")).unwrap();
+        assert_eq!(
+            spy.seen_url.lock().unwrap().as_str(),
+            "https://poorchat.net/api/channels/24/messages/hot?range=24&page=1"
+        );
+        assert!(spy.seen_headers.lock().unwrap().iter().any(|(k, v)| k == "Authorization" && v == "tok"));
+        assert_eq!(page.page, 1);
+        assert_eq!(page.last_page, 12);
+        assert_eq!(page.total, 290);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].score, Some(1), "+1 +1 -1 = +1");
+        assert_eq!(page.items[0].reply.as_ref().map(|r| r.text.as_str()), Some("pytanie"));
+        assert_eq!(page.items[1].score, Some(0));
+        assert_eq!(page.items[1].nick.as_deref(), Some("nick2"));
+    }
+
+    #[test]
+    fn regular_history_has_no_vote_score() {
+        let items = parse_history(&serde_json::from_str(HISTORY).unwrap());
+        assert!(items.iter().all(|i| i.score.is_none()));
+    }
+
+    #[test]
+    fn hot_messages_preserves_real_last_page_when_out_of_range() {
+        let body: Value = serde_json::from_str(
+            r#"{"current_page":999,"last_page":32,"per_page":25,"total":783,"data":[]}"#,
+        )
+        .unwrap();
+        let page = parse_hot_page(&body, 999).unwrap();
+        assert_eq!(page.page, 999);
+        assert_eq!(page.last_page, 32);
+        assert_eq!(page.total, 783);
+        assert!(page.items.is_empty());
     }
 }

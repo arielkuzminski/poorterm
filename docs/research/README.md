@@ -18,6 +18,7 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | 09 | [Logowanie i sesja](09-auth-and-session.md) | zakończony | M1 | 0005 |
 | 10 | [Wzmianki, odpowiedzi do mnie i dźwięk](10-mentions-and-sound.md) | w toku | M1 | 0010 (planowany) |
 | 11 | [Lista kanałów i podpowiedzi nicków](11-channel-list-and-completion.md) | zakończony | M1 | 0011 (Accepted) |
+| 12 | [Parzące wiadomości (24h)](12-hot-messages.md) | zakończony | M5 | 0012 (Proposed) |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |

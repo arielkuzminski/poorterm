@@ -103,7 +103,10 @@ fn build_rows(timeline: &Timeline, emotes: &EmoteSet, opts: &LayoutOpts, my_nick
     for (index, m) in timeline.iter().enumerate() {
         let continuation = match prev {
             Some((nick, t)) => {
-                !m.is_notice && nick == m.nick && (m.time.timestamp() - t).abs() < CONTINUATION_SECS
+                !m.is_notice
+                    && m.score.is_none()
+                    && nick == m.nick
+                    && (m.time.timestamp() - t).abs() < CONTINUATION_SECS
             }
             None => false,
         };
@@ -535,6 +538,18 @@ pub fn layout_message(
     let time = m.time.with_timezone(&Local).format("%H:%M").to_string();
     wrap.put_word(&time, gray());
     wrap.put_space(base);
+    if let Some(score) = m.score {
+        let score_style = if score > 0 {
+            Style::default().fg(Color::Rgb(255, 145, 45)).add_modifier(Modifier::BOLD)
+        } else if score < 0 {
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        } else {
+            gray()
+        };
+        let label = if score > 0 { format!("+{score}") } else { score.to_string() };
+        wrap.put_word(&label, score_style);
+        wrap.put_space(base);
+    }
     if continuation {
         let marker_style = if is_own { gray().add_modifier(Modifier::UNDERLINED) } else { gray() };
         wrap.put_word("›", marker_style);
@@ -670,6 +685,7 @@ mod tests {
             state: MessageState::Confirmed,
             is_notice: false,
             spoiler_revealed: false,
+            score: None,
             rev: 0,
         }
     }
@@ -1106,5 +1122,29 @@ mod tests {
         assert_eq!(format_size(12), "12 B");
         assert_eq!(format_size(1200), "1,2 kB");
         assert_eq!(format_size(2_500_000), "2,5 MB");
+    }
+
+    #[test]
+    fn hot_score_renders_and_disables_continuation() {
+        let mut m1 = base_msg("pierwsza");
+        m1.id = Some("h1".into());
+        m1.score = Some(22);
+        let mut m2 = base_msg("druga");
+        m2.id = Some("h2".into());
+        m2.score = Some(-3);
+        let mut m3 = base_msg("trzecia");
+        m3.id = Some("h3".into());
+        m3.score = Some(0);
+        let mut tl = Timeline::new();
+        tl.push(m1);
+        tl.push(m2);
+        tl.push(m3);
+        let rows = build_rows(&tl, &EmoteSet::new(), &opts(80), "");
+        let texts = text_of(&rows);
+        assert_eq!(texts.len(), 3);
+        assert!(texts[0].contains("+22") && texts[0].contains("nick1:"), "{}", texts[0]);
+        assert!(texts[1].contains("-3") && texts[1].contains("nick1:"), "{}", texts[1]);
+        assert!(!texts[1].contains('›'), "parzące wiadomości nie zlewają się w kontynuację: {}", texts[1]);
+        assert!(texts[2].contains(" 0 nick1:") && !texts[2].contains("+0"), "{}", texts[2]);
     }
 }

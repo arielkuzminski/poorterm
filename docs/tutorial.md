@@ -1,6 +1,6 @@
 # poorterm — tutorial
 
-> **Uwaga o zakresie weryfikacji:** tekst powstał z analizy kodu (`src/`) i dokumentów w `docs/`. Na żywo sprawdzono (macOS, 2026-12-11; deklaracja autora PR) tylko **iTerm2** i **Terminal.app**: wyświetlanie emotek i miniatur, animacje i fallback półbloków; poprawki po code review nie były ponownie sprawdzane na żywo. Kod `cfg(unix)` zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04), ale nie w żywym terminalu. Wszystko inne — w tym Ghostty, Kitty, WezTerm, foot, tmux, Windows Terminal/WSL2 w obecnej wersji, ankiety i opisy skrótów — pochodzi z analizy kodu i nie było przechodzone na prawdziwym czacie. Przed rozesłaniem trzeba przejść tutorial na `#pancernik3`. Stan opisu: 2026-12-12 (po dodaniu okna kanałów, `/join` i dźwięku).
+> **Uwaga o zakresie weryfikacji:** tekst powstał z analizy kodu (`src/`) i dokumentów w `docs/`. Na żywo sprawdzono (macOS, 2026-12-11; deklaracja autora PR) tylko **iTerm2** i **Terminal.app**: wyświetlanie emotek i miniatur, animacje i fallback półbloków; poprawki po code review nie były ponownie sprawdzane na żywo. Kod `cfg(unix)` zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04), ale nie w żywym terminalu. Wszystko inne — w tym Ghostty, Kitty, WezTerm, foot, tmux, Windows Terminal/WSL2 w obecnej wersji, ankiety i opisy skrótów — pochodzi z analizy kodu i nie było przechodzone na prawdziwym czacie. Przed rozesłaniem trzeba przejść tutorial na `#pancernik3`. Stan opisu: 2026-12-15 (po dodaniu okna kanałów, `/join`, dźwięku i widoku parzących 24h).
 
 poorterm to lekki klient terminalowy dla Poorchata (macOS, Linux, WSL2/Windows). Czytasz i piszesz na kanale bez przeglądarki: emotki i miniatury obrazków widać w terminalu, odpowiedzi mają cytat, a wzmianki i własne wiadomości są wyraźnie wyróżnione.
 
@@ -17,6 +17,7 @@ Działa:
 - wyróżnianie własnych wiadomości (podkreślony nick i `›`) oraz wiadomości skierowanych do Ciebie (wzmianka lub odpowiedź — delikatne podświetlenie tła),
 - otwieranie linków w domyślnej przeglądarce (`open`, `xdg-open`, `rundll32.exe`) lub zewnętrznym odtwarzaczu (`config.player`, klawisz `p`),
 - przewijanie klawiaturą i opcjonalnie kółkiem myszy (`mouse = true`) oraz ładowanie starszej historii (wymaga tokenu),
+- przeglądanie parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`) z wynikiem głosów, stronicowaniem i podglądem obrazków (sekcja 9),
 - przełączanie kanałów bez restartu: okno kanałów (`Ctrl+G`), komenda `/join`, zapamiętywanie kanałów między sesjami (sekcja 5),
 - pipnięcie przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej (sekcja 6; wyłączysz przez `sound = false`),
 - listę podpowiedzi nicków i emotek przy `Tab` (sekcja 4).
@@ -95,6 +96,7 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 | `↑` `↓` / `Tab` na liście | wybór podpowiedzi; `Enter` wstawia, `Esc` zamyka listę |
 | `←` w pustym polu odpowiedzi | wraca do zaznaczenia tej wiadomości |
 | `Ctrl+G` | okno kanałów (sekcja 5) |
+| `Ctrl+T` lub `/hot` | widok parzących wiadomości z ostatnich 24h (sekcja 9) |
 | `Esc` | anuluje przygotowywaną odpowiedź |
 | `Ctrl+C` lub `/quit` | wyjście z programu (`Ctrl+C` działa także w trybie wyboru i w podglądzie) |
 
@@ -148,26 +150,42 @@ Ograniczenia odpowiedzi:
 - Klient IRC bez obsługi znacznika odpowiedzi (np. `irssi`) cytatu nie pokaże — widzi zwykłą wiadomość.
 - Zamiast cytatu możesz po prostu zacząć od nicka: wpisz kilka liter i `Tab`.
 
-## 9. Podgląd obrazka
+## 9. Parzące wiadomości (24h)
 
-Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem. Zmiana rozmiaru okna automatycznie przelicza wielkość podglądu.
+Otwarcie: komenda `/hot` (albo `/hot <strona>`) lub skrót `Ctrl+T` (jeśli ustawisz `picker_key = "t"`, okno kanałów ma pierwszeństwo, a `/hot` nadal działa). Widok pobiera najwyżej oceniane wiadomości kanału z ostatnich 24 godzin z REST (`GET /api/channels/<id>/messages/hot?range=24&page=<n>`), wyświetla bilans głosów (np. `+22`) obok godziny i pozwala przeglądać obrazki, animacje, spoilery oraz linki bez przerywania odbioru bieżącego czatu w tle.
 
 | Klawisz | Działanie |
 |---|---|
-| `Esc` lub `q` | wraca do zaznaczenia (gdy pobranie pełnego obrazka się nie uda, w podglądzie widać komunikat o błędzie) |
+| `↑` / `k` oraz `↓` / `j` | wybór wiadomości (z autoprzewijaniem) |
+| `→` / `n` / `]` oraz `←` / `b` / `[` | następna / poprzednia strona wyników (z strony poza zakresem `←` cofa od razu do ostatniej dostępnej strony) |
+| `PgUp` `PgDn` / `Ctrl+U` `Ctrl+D` | przewijanie (kółko myszy działa przy `mouse = true`) |
+| `Enter` lub `v` | duży podgląd obrazka (powrót wraca do parzących) lub pierwszy link |
+| `o` (`1`–`9`) | otwórz link w przeglądarce |
+| `p` | otwórz film/audio w odtwarzaczu z `config.player` |
+| `s` | odsłoń / ukryj spoiler |
+| `g` | odśwież bieżącą stronę |
+| `Esc` lub `q` | powrót do czatu |
+
+## 10. Podgląd obrazka
+
+Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem (w trybie wyboru albo w widoku parzących). Zmiana rozmiaru okna automatycznie przelicza wielkość podglądu.
+
+| Klawisz | Działanie |
+|---|---|
+| `Esc` lub `q` | wraca do zaznaczenia lub do widoku parzących (gdy pobranie pełnego obrazka się nie uda, w podglądzie widać komunikat o błędzie) |
 | `o` | otwiera link w przeglądarce |
 | `p` | otwiera link w odtwarzaczu z `config.player` |
 
-## 10. Linki i prywatność obrazków
+## 11. Linki i prywatność obrazków
 
 - **Otwieranie linków (`o`, `p`, `1–9`):** akceptuje każdy poprawny adres `http://` lub `https://` bez spacji i znaków sterujących. Na macOS używa `open`, na natywnym Linuksie `xdg-open` (zapasowo `$BROWSER`), a na Windows/WSL `rundll32.exe`/`explorer.exe`. Wyjście procesu przeglądarki jest wyciszone, żeby nie psuć ekranu TUI.
 - **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki). Przekierowania są podążane tylko wtedy, gdy cel też należy do `poorchat.net` (maks. 3). Zasada jest wdrożona w kodzie, a jej ADR ([ADR-0009](adr/0009-cache-and-resource-limits.md)) czeka na akceptację; obrazki z innych hostów otwierasz ręcznie linkiem. Obrazki większe niż 4096 px w boku albo 16 Mpx, odpowiedzi powyżej 10 MiB i animacje ponad budżet są odrzucane lub ucinane; chwilowe błędy sieci są ponawiane po 30 s i po 2 min.
 
-## 11. Pasek stanu
+## 12. Pasek stanu
 
 Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pancernik (142)`), Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`), licznik `↓ N nowych` oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` (po 90 s ciszy, odpowiedź w 30 s) i wznawia połączenie. Połączenie ma limity czasu: DNS 10 s, TLS 10 s, rejestracja 30 s.
 
-## 12. Rozwiązywanie problemów
+## 13. Rozwiązywanie problemów
 
 | Komunikat | Co zrobić |
 |---|---|
@@ -177,6 +195,8 @@ Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pance
 | `niepoprawna nazwa kanału: …` | nazwa musi zaczynać się od `#` i zawierać tylko litery, cyfry, `_`, `-` |
 | `nieznany protokół graficzny: …` | użyj jednej z wartości: `auto`, `kitty`, `iterm2`, `sixel`, `halfblocks` |
 | `starsza historia wymaga logowania tokenem` | usuń błąd REST lub zaloguj się ponownie, żeby zapisać token |
+| `parzące wiadomości wymagają logowania tokenem` | endpoint `/messages/hot` odrzucił żądanie bez tokenu (401/403); zaloguj się z zapisem tokenu |
+| `brak id kanału — poczekaj na połączenie i naciśnij g` | poczekaj na pobranie metadanych kanału po starcie/zmianie i naciśnij `g`, żeby odświeżyć parzące |
 | `to już początek historii (lub limit bufora)` | nie ma starszych wiadomości albo bufor osiągnął limit 2000 |
 | `nie udało się otworzyć linku: …` | sprawdź, czy działa `open` (macOS), `xdg-open` / `$BROWSER` (Linux) lub interop WSL |
 | `za szybko — poczekaj chwilę` | odczekaj 300 ms i wyślij ponownie |

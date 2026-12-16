@@ -11,6 +11,9 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Do potwierdzenia na Windowsie:** czy pip słychać przy wzmiance i PW (po wdrożeniu 2026-12-12 nie było jeszcze testu na żywo).
 - **Wyłączenie:** `sound = false` w `config.toml`.
 
+### Widok parzących wiadomości (24h) — wdrożony, do sprawdzenia na żywo
+- **Stan:** tryb `Mode::Hot` (`/hot`, `Ctrl+T`; [ADR-0012](adr/0012-hot-messages.md), *Proposed*) pokryty testami jednostkowymi (343 przechodzące testy po scaleniu z `main`), czeka na test na żywym czacie (m.in. zachowanie endpointu bez tokenu oraz strona poza zakresem).
+
 ### Plusy i minusy na wiadomościach — brak w terminalu
 - **Oczekiwane:** można ocenić wiadomość (+1 / −1) i widać wynik, jak w przeglądarce.
 - **Stan:** nie ma klawisza do oceny ani wyświetlania wyniku. Protokół jest opisany w [research 07](research/07-polls-pins-status-moderation.md); wymagane decyzje i test na żywo w [ADR-0013](adr/0013-message-votes.md) (*Proposed*).
