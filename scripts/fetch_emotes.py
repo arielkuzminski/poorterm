@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -56,6 +56,8 @@ class EmoteEntry:
     url: str
     section: str | None
     line: int
+    # Nazwa pliku bez rozszerzenia; ustawiana, gdy nazwa koliduje z inną (różni się tylko wielkością liter).
+    file_stem: str | None = None
 
     @property
     def scale(self) -> str | None:
@@ -95,6 +97,26 @@ def parse_emote_list(text: str, allowed_hosts=DEFAULT_ALLOWED_HOSTS) -> list[Emo
         seen[key] = lineno
         entries.append(EmoteEntry(name=name, url=url, section=section, line=lineno))
     return entries
+
+
+def assign_unique_stems(entries: list[EmoteEntry]) -> list[EmoteEntry]:
+    """Emotki, których nazwy w tej samej sekcji różnią się tylko wielkością liter, dostają nazwę pliku z hashem.
+
+    Na NTFS i APFS `HAhaa.png` i `haHAA.png` to ten sam plik. Wszystkie członki kolizji dostają sufiks,
+    więc wynik nie zależy od kolejności na liście.
+    """
+    groups: dict[tuple[str | None, str], list[int]] = {}
+    for index, entry in enumerate(entries):
+        groups.setdefault((entry.section, entry.name.lower()), []).append(index)
+    result = list(entries)
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        for index in indexes:
+            entry = entries[index]
+            digest = hashlib.sha256(entry.name.encode("utf-8")).hexdigest()[:8]
+            result[index] = replace(entry, file_stem=f"{entry.name}_{digest}")
+    return result
 
 
 def find_case_collisions(entries: list[EmoteEntry]) -> list[list[str]]:
@@ -310,7 +332,7 @@ def build_manifest_entry(entry: EmoteEntry, data: bytes, etag: str | None, last_
     size = image_size(data) or (None, None)
     return {
         "name": entry.name,
-        "file": f"{section_dirname(entry.section)}/{safe_filename(entry.name, ext)}",
+        "file": f"{section_dirname(entry.section)}/{safe_filename(entry.file_stem or entry.name, ext)}",
         "url": entry.url,
         "section": entry.section,
         "scale": entry.scale,
@@ -435,7 +457,7 @@ def load_manifest(path: Path) -> dict:
 
 
 def run(input_path: Path, out_dir: Path, workers: int, delay: float, timeout: float) -> int:
-    entries = parse_emote_list(input_path.read_text(encoding="utf-8"))
+    entries = assign_unique_stems(parse_emote_list(input_path.read_text(encoding="utf-8")))
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out_dir / "manifest.json"
     previous = {e["url"]: e for e in load_manifest(manifest_path).get("emotes", [])}

@@ -416,5 +416,34 @@ class ManifestEntryTest(unittest.TestCase):
             fe.build_manifest_entry(entry, b"<html>", etag=None, last_modified=None)
 
 
+class CaseCollisionTests(unittest.TestCase):
+    def test_colliding_names_in_same_section_get_distinct_stems(self):
+        entries = [
+            fe.EmoteEntry("HAhaa", "https://static.poorchat.net/emoticons/a/4x", "poorchat", 1),
+            fe.EmoteEntry("haHAA", "https://static.poorchat.net/emoticons/b/4x", "poorchat", 2),
+            fe.EmoteEntry("Kappa", "https://static.poorchat.net/emoticons/c/4x", "poorchat", 3),
+        ]
+        out = fe.assign_unique_stems(entries)
+        stems = [e.file_stem for e in out]
+        self.assertIsNotNone(stems[0])
+        self.assertIsNotNone(stems[1])
+        self.assertNotEqual(stems[0].lower(), stems[1].lower())
+        self.assertIsNone(stems[2], "niekolidująca nazwa zostaje bez zmian")
+
+    def test_same_name_in_other_section_is_not_a_collision(self):
+        entries = [
+            fe.EmoteEntry("Kappa", "https://static.poorchat.net/emoticons/a/4x", "poorchat", 1),
+            fe.EmoteEntry("kappa", "https://static.poorchat.net/emoticons/b/4x", "pancernik", 2),
+        ]
+        out = fe.assign_unique_stems(entries)
+        self.assertEqual([e.file_stem for e in out], [None, None])
+
+    def test_manifest_file_uses_unique_stem(self):
+        entry = fe.EmoteEntry("HAhaa", "https://static.poorchat.net/emoticons/a/4x", "poorchat", 1, file_stem="HAhaa_1234abcd")
+        png = bytes.fromhex("89504e470d0a1a0a") + b"\x00" * 16
+        manifest = fe.build_manifest_entry(entry, png + b"\x00" * 200, None, None)
+        self.assertEqual(manifest["file"], "poorchat/HAhaa_1234abcd.png")
+
+
 if __name__ == "__main__":
     unittest.main()
