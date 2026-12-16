@@ -291,6 +291,7 @@ mod tests {
                     attachments: vec![],
                     embeds: vec![],
                     score: Some(22),
+                    votes: vec![],
                 }],
             }),
         );

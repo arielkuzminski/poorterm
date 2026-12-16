@@ -165,6 +165,7 @@ Pliki programu:
 |---|---|
 | `↑` `↓` / `k` `j` | wybór wiadomości (z autoprzewijaniem), `PageUp`/`PageDown` skaczą o stronę |
 | `r` lub `→` | odpowiedz na wiadomość |
+| `+` / `-` | oceń wiadomość (+1 / −1); ponowne naciśnięcie cofa głos |
 | `Enter` / `v` | duży podgląd obrazka (albo otwarcie linku) |
 | `o` (`1`–`9`) | otwórz link w przeglądarce (konkretny link po numerze) |
 | `p` | otwórz film lub audio w skonfigurowanym odtwarzaczu |

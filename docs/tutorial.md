@@ -136,6 +136,7 @@ Wejście: `↑` (przy pustym polu), `Alt+↑` (szczególnie na macOS, gdzie `Ctr
 |---|---|
 | `↑` / `k` oraz `↓` / `j` | przesuwa zaznaczenie (z autoprzewijaniem) |
 | `r` lub `→` | odpowiedź z cytatem na zaznaczoną wiadomość |
+| `+` / `-` | ocena zaznaczonej wiadomości (+1 / −1); ponowne naciśnięcie tego samego klawisza cofa głos; własnych wiadomości nie oceniasz |
 | `Enter` lub `v` | obrazek: otwiera podgląd na cały ekran; bez obrazka: otwiera pierwszy link |
 | `o` | otwiera pierwszy link/załącznik w przeglądarce |
 | `p` | otwiera film/audio (lub pierwszy link) w odtwarzaczu z `config.player` (zapasowo przeglądarka) |
