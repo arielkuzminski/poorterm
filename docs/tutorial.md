@@ -181,7 +181,7 @@ Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem (w trybie
 ## 11. Linki i prywatność obrazków
 
 - **Otwieranie linków (`o`, `p`, `1–9`):** akceptuje każdy poprawny adres `http://` lub `https://` bez spacji i znaków sterujących. Na macOS używa `open`, na natywnym Linuksie `xdg-open` (zapasowo `$BROWSER`), a na Windows/WSL `rundll32.exe`/`explorer.exe`. Wyjście procesu przeglądarki jest wyciszone, żeby nie psuć ekranu TUI.
-- **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki). Przekierowania są podążane tylko wtedy, gdy cel też należy do `poorchat.net` (maks. 3). Zasada jest wdrożona w kodzie, a jej ADR ([ADR-0009](adr/0009-cache-and-resource-limits.md)) czeka na akceptację; obrazki z innych hostów otwierasz ręcznie linkiem. Obrazki większe niż 4096 px w boku albo 16 Mpx, odpowiedzi powyżej 10 MiB i animacje ponad budżet są odrzucane lub ucinane; chwilowe błędy sieci są ponawiane po 30 s i po 2 min.
+- **Automatyczne pobieranie obrazków i miniatur:** ze względu na prywatność (ochrona adresu IP) klient pobiera automatycznie wyłącznie zasoby z `https://*.poorchat.net` (miniatury `signed_url`, CDN i emotki). Przekierowania są podążane tylko wtedy, gdy cel też należy do `poorchat.net` (maks. 3). Zasada jest opisana w [ADR-0009](adr/0009-cache-and-resource-limits.md) (*Accepted*); obrazki z innych hostów otwierasz ręcznie linkiem. Obrazki większe niż 4096 px w boku albo 16 Mpx, odpowiedzi powyżej 10 MiB i animacje ponad budżet są odrzucane lub ucinane; chwilowe błędy sieci są ponawiane po 30 s i po 2 min.
 
 ## 12. Pasek stanu
 

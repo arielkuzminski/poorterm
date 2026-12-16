@@ -43,7 +43,7 @@ Ograniczenia:
 - W protokołach `Kitty`, `Sixel` i `Halfblocks` odtwarzanie odbywa się klatka po klatce z atomowym odświeżaniem ekranu (`BeginSynchronizedUpdate` / `EndSynchronizedUpdate`, DEC Mode 2026), a dekodowanie, skalowanie i kodowanie klatek jest wykonane raz z góry w wątku `Pool`.
 - Do obserwacji w dłuższym użyciu na żywo: zużycie RAM (`VmHWM` / RSS) po godzinie na `#pancernik` z pełnym zestawem animowanych emotek i kilkoma GIF-ami w LRU.
 - **Zakres weryfikacji (akceptacja nie oznacza gwarancji):** odtwarzanie sprawdzone na żywo w **iTerm2** (natywny animowany GIF) i **Terminal.app** (półbloki, emotki jako tekst) — deklaracja autora PR; poprawki po code review nie były ponownie sprawdzane na żywo. Kod `cfg(unix)` zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04). **Niezweryfikowane:** Ghostty, Kitty, WezTerm, foot i tmux — ścieżka klatka po klatce (Kitty, Sixel) działa tam tylko według analizy kodu.
-- Limity zasobów dekodera animacji i polityka cache są opisane w [ADR-0009](0009-cache-and-resource-limits.md) (*Proposed*).
+- Limity zasobów dekodera animacji i polityka cache są opisane w [ADR-0009](0009-cache-and-resource-limits.md) (*Accepted*).
 
 ## Aneks (2026-12-11): stan faktyczny kodu po poprawkach z code review PR #1
 Decyzja i status (*Accepted*) bez zmian; poniżej różnice między tekstem wyżej a kodem (`src/media.rs`), uzgodnione po review:

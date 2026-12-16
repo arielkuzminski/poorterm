@@ -10,7 +10,7 @@
 
 ## Zależności
 - v1 wymaga researchu 01–06, 08, 09 oraz ADR-0002, 0003, 0005, 0006 (wszystkie spełnione).
-- M4 wymaga researchu 05 oraz ADR-0004 i ADR-0008 (*Accepted*, 2026-12-11); wieloplatformowość: ADR-0007 (*Accepted*); polityka cache i limitów: ADR-0009 (*Proposed*).
+- M4 wymaga researchu 05 oraz ADR-0004 i ADR-0008 (*Accepted*, 2026-12-11); wieloplatformowość: ADR-0007 (*Accepted*); polityka cache i limitów: ADR-0009 (*Accepted*, 2026-12-16).
 - M4.5 wymaga researchu 10 (w toku; dźwięk wdrożony decyzją właściciela) i 11 oraz ADR-0010, 0011 (*Accepted*, 2026-12-12).
 - M5 wymaga researchu 07 i 12.
 
