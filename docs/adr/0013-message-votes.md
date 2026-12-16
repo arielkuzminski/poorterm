@@ -41,6 +41,21 @@ Wymaga **wyraźnej zgody użytkownika**, bo to działanie na jego koncie (`CLAUD
 3. `0` na tej samej wiadomości → czy głos znika (`votes` bez naszego wpisu).
 4. Porównanie z klientem WWW po odświeżeniu.
 
+### Wynik (2026-12-16, konto Wotan91, `#pancernik3`)
+Cel: wiadomość użytkownika FxK z historii REST (`msgid` = UUID z REST). Skrypt testowy wysłał `.votemessage` kolejno `1`, `-1`, `0`.
+
+| Krok | Odpowiedź serwera (`VOTEMESSAGE`) | Uwagi |
+|---|---|---|
+| 1. `1` | `{"user_id": 81730, "user_name": "Wotan91", "vote": 1}` | przychodzi, ten sam `msgid` |
+| 2. `-1` | `{"user_id": 81730, "user_name": "Wotan91", "vote": -1}` | przychodzi jako nowy `VOTEMESSAGE` |
+| 3. `0` | `{"user_id": 81730, "user_name": "Wotan91", "vote": 0}` | przychodzi |
+
+- Odmowy bez odpowiedzi nie było w żadnym z trzech kroków.
+- Stan końcowy w REST (`GET /api/channels/36/messages`): `votes: []`, czyli po `0` nie ma naszego głosu.
+- **Nie sprawdzono:** czy po `-1` REST pokazuje jeden głos (zmiana zastąpiła `+1`), czy dwa. Test z pośrednim odczytem REST po kroku 1 i 2 nie był wykonany.
+- **Nie sprawdzono:** porównania z klientem WWW (punkt 4).
+- Każdy krok wysłał realny głos widoczny dla innych na kanale.
+
 ## Konsekwencje
 - Ułatwia: ocenianie wiadomości z terminala, zgodność z WWW.
 - Utrudnia: stan per użytkownik trzeba trzymać w pamięci dla każdej wiadomości w buforze (limit pamięci, ADR-0009); odmowy serwera wymagają timeoutu UI.
