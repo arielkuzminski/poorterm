@@ -1,6 +1,6 @@
 # ADR-0009: Polityka cache dyskowego i limitów zasobów
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-16)
 - **Data:** 2026-12-11
 - **Powiązany research:** [03 — emotki](../research/03-emotes.md), [04 — obrazki i załączniki](../research/04-images-and-attachments.md), [ADR-0002](0002-language-and-tui-stack.md), [ADR-0006](0006-emote-asset-source.md), [ADR-0008](0008-animations.md)
 
@@ -11,7 +11,7 @@ Klient pobiera i dekoduje zasoby pochodzące częściowo od obcych użytkownikó
 - skąd wolno automatycznie pobierać obrazki (pobranie z dowolnego hosta ujawnia adres IP użytkownika autorowi linku),
 - jak traktować błędy pobierania.
 
-Kod w PR #1 (po poprawkach z code review) realizuje wszystkie opisane tu zasady; ten ADR zbiera je jako decyzję do zaakceptowania przez właściciela repo. Liczby poniżej odpowiadają stałym w kodzie (`src/media.rs`, `src/net/`, `src/irc/conn.rs`).
+Kod w PR #1 (po poprawkach z code review) realizuje wszystkie opisane tu zasady; ten ADR zbiera je jako decyzję, zaakceptowaną przez właściciela repo 2026-12-16. Liczby poniżej odpowiadają stałym w kodzie (`src/media.rs`, `src/net/`, `src/irc/conn.rs`).
 
 ## Rozważane opcje
 1. **Brak polityki (cache bez limitu, obrazki z dowolnych hostów).**
@@ -31,7 +31,7 @@ Kod w PR #1 (po poprawkach z code review) realizuje wszystkie opisane tu zasady;
 - Powierzchnia ataku dekodera rośnie tylko tam, gdzie jest uzasadnienie.
 
 ## Decyzja
-Propozycja: **opcja 2**, w pięciu częściach.
+Zaakceptowana 2026-12-16: **opcja 2**, w częściach opisanych niżej.
 
 ### Cache dyskowy
 - Katalog `~/.cache/poorterm/` (XDG), limit **100 MiB** (`DEFAULT_CACHE_LIMIT`). Co 32 zapisy (`PRUNE_EVERY`) cache jest przycinany do limitu (usuwanie najstarszych), a pliki `*.tmp` po przerwanych zapisach starsze niż 1 godzina są sprzątane.

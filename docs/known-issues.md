@@ -41,9 +41,9 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 ## Rozwiązane (jedna linia)
 - Brak podświetlenia wzmianek i własnych wiadomości — zaimplementowane (podświetlenie tła, podkreślony nick).
 - Pliki audio i wideo — obsługiwane (`AttachmentKind::Video`/`Audio`, klawisz `p`, `config.player`; [ADR-0004](adr/0004-video-and-stream-handling.md)).
-- GIF-y i APNG się nie ruszają — odtwarzanie animacji wdrożone ([ADR-0008](adr/0008-animations.md), *Accepted*); limity klatek, pikseli i pamięci wdrożone ([ADR-0009](adr/0009-cache-and-resource-limits.md), *Proposed*).
+- GIF-y i APNG się nie ruszają — odtwarzanie animacji wdrożone ([ADR-0008](adr/0008-animations.md), *Accepted*); limity klatek, pikseli i pamięci wdrożone ([ADR-0009](adr/0009-cache-and-resource-limits.md), *Accepted*).
 - Brak timeoutów połączeń i pobierania — wdrożone (TLS 10 s, DNS 10 s, rejestracja 30 s, HTTP 20 s; [ADR-0009](adr/0009-cache-and-resource-limits.md)).
 - Wiadomości multiline — wdrożone tylko po uzgodnieniu capa `multiline`, bez capa tekst jest obcinany do jednej linii z komunikatem w pasku stanu ([tutorial](tutorial.md)).
 - Wycieki sekretów (hasło w środowisku procesów potomnych, prawa pliku tokenu, kasowanie tokenu przy timeoucie, fallback `LOGIN` po odrzuceniu 4xx) — naprawione ([ADR-0005](adr/0005-credentials-storage.md), aneks).
 - Panika w wątku IRC, historii lub puli obrazków zrywała sesję bez śladu — raportowana teraz zdarzeniem; hook paniki przywraca terminal tylko w wątku głównym.
-- Obrazki „coś tam nie tak” (HiDPI, protokół w iTerm2, fallback w Terminal.app, formaty) — rozwiązane w PR #1; zakres: [ADR-0007](adr/0007-cross-platform-macos-linux.md), polityka limitów: [ADR-0009](adr/0009-cache-and-resource-limits.md) (*Proposed*, wdrożona w kodzie).
+- Obrazki „coś tam nie tak” (HiDPI, protokół w iTerm2, fallback w Terminal.app, formaty) — rozwiązane w PR #1; zakres: [ADR-0007](adr/0007-cross-platform-macos-linux.md), polityka limitów: [ADR-0009](adr/0009-cache-and-resource-limits.md) (*Accepted*, wdrożona w kodzie).
