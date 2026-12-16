@@ -20,11 +20,12 @@ Działa:
 - przeglądanie parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`) z wynikiem głosów, stronicowaniem i podglądem obrazków (sekcja 9),
 - przełączanie kanałów bez restartu: okno kanałów (`Ctrl+G`), komenda `/join`, zapamiętywanie kanałów między sesjami (sekcja 5),
 - pipnięcie przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej (sekcja 6; wyłączysz przez `sound = false`),
-- listę podpowiedzi nicków i emotek przy `Tab` (sekcja 4).
+- listę podpowiedzi nicków i emotek przy `Tab` (sekcja 4),
+- ocenianie wiadomości (`+` / `-` w trybie wyboru) z bilansem głosów przy nicku.
 
 Nie działa jeszcze (zaplanowane na M5):
 
-- ankiety (głosowanie i tworzenie), przypięte wiadomości, oceny, moderacja i kilka kanałów widocznych naraz (przełączasz się między nimi, ale widzisz jeden),
+- ankiety (głosowanie i tworzenie), przypięte wiadomości, moderacja i kilka kanałów widocznych naraz (przełączasz się między nimi, ale widzisz jeden),
 - wysyłanie załączników,
 - odtwarzacz filmów w terminalu (filmy otwierasz w zewnętrznym odtwarzaczu lub przeglądarce).
 
@@ -115,7 +116,7 @@ Wysyłanie ma ograniczenie tempa: minimum 300 ms między wiadomościami. Gdy pis
 
 - **Twoje wiadomości:** nick jest **podkreślony** (a w kolejnych wiadomościach z rzędu podkreślony jest znak `›`).
 - **Wiadomości skierowane do Ciebie:** gdy ktoś wymieni Twój nick (bez względu na wielkość liter, z granicami słowa, np. `@Nick`, `nick:`) albo odpowie na Twoją wiadomość, cały wiersz dostaje delikatne ciepłe tło. Zaznaczenie w trybie wyboru (`DarkGray`) i spoilery zachowują czytelność.
-- **Dźwięk:** przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej klient pipa (krótki syntetyczny ton, minimum 300 ms odstępu). Własne wiadomości i zwykły ruch nie pipczą. Odtwarzacze: `afplay` (macOS), `pw-play` / `paplay` / `aplay` (Linux); bez nich albo w WSL2/Windows sygnałem jest BEL terminala. Wyciszenie: `sound = false`. Funkcja jest wdrożona, ale nie sprawdzona jeszcze na żywo.
+- **Dźwięk:** przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej klient pipa (krótki syntetyczny ton, minimum 300 ms odstępu). Własne wiadomości i zwykły ruch nie pipczą. Odtwarzacze: `afplay` (macOS), `pw-play` / `paplay` / `aplay` (Linux), `powershell.exe` z `SoundPlayer` (Windows); bez nich, czyli zwykle także w WSL2, sygnałem jest BEL terminala. Wyciszenie: `sound = false`. Na żywo potwierdzono dźwięk przy wzmiance na Windowsie (2026-12-16); wiadomości prywatnej jeszcze nie sprawdzono.
 
 ## 7. Przewijanie historii
 

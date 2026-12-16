@@ -6,7 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-%E2%89%A5%201.88-dea584?logo=rust&logoColor=white)](Cargo.toml)
 [![Edycja](https://img.shields.io/badge/edycja-2024-orange)](Cargo.toml)
-[![Testy](https://img.shields.io/badge/testy-343%20przechodzi-brightgreen)](#-rozwój)
+[![Testy](https://img.shields.io/badge/testy-354%20przechodzi-brightgreen)](#-rozwój)
 [![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
 [![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
 [![Wydanie](https://img.shields.io/github/v/release/arielkuzminski/poorterm?include_prereleases&label=wydanie)](https://github.com/arielkuzminski/poorterm/releases)
@@ -45,9 +45,9 @@
 
 | | |
 |---|---|
-| **~14,8 tys.** | wierszy kodu Rust |
-| **343** | testów jednostkowych |
-| **12** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
+| **~15,1 tys.** | wierszy kodu Rust |
+| **354** | testów jednostkowych |
+| **13** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
 | **12** | notatek badawczych ([research](docs/research/README.md)) |
 | **3** | systemy: macOS, Linux, WSL2/Windows |
 | **4** | protokoły grafiki: Kitty, iTerm2, Sixel, półbloki |
@@ -57,7 +57,7 @@
 - **Rust ≥ 1.88** (edycja 2024)
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`). Zalecane: **Ghostty**, **Kitty**, **WezTerm**, **iTerm2**. `Terminal.app` działa w trybie półbloków.
 - **Linux:** kompilator C (`build-essential` / `gcc`), `xdg-open` (`xdg-utils`) do linków, do dźwięku jeden z odtwarzaczy `pw-play`, `paplay` lub `aplay`. Zalecane: **Ghostty**, **Kitty**, **WezTerm**, **foot**, **Konsole**.
-- **WSL2 / Windows:** Windows Terminal ≥ 1.22 (Sixel). Dźwięk działa tam jako sygnał BEL terminala.
+- **WSL2 / Windows:** Windows Terminal ≥ 1.22 (Sixel). Natywny Windows odtwarza dźwięk przez `powershell.exe` (`SoundPlayer`); w WSL2 zwykle działa tylko sygnał BEL terminala.
 
 | Terminal | Protokół | Sprawdzone na żywo |
 |---|---|---|
@@ -87,7 +87,7 @@ sha256sum -c --ignore-missing SHA256SUMS        # opcjonalnie: sprawdzenie sumy 
 ```
 
 - **macOS:** program nie jest podpisany ani notaryzowany, więc system może go zablokować. Jednorazowo: `xattr -d com.apple.quarantine ./poorterm-*/poorterm`.
-- **Windows:** niepodpisany `.exe` może wywołać ostrzeżenie SmartScreen („Więcej informacji” → „Uruchom mimo to”). Zalecany Windows Terminal. Natywny Windows nie był sprawdzony na żywo.
+- **Windows:** niepodpisany `.exe` może wywołać ostrzeżenie SmartScreen („Więcej informacji” → „Uruchom mimo to”). Zalecany Windows Terminal. Na natywnym Windowsie potwierdzono na żywo dźwięk przy wzmiance (2026-12-16); dla pozostałych funkcji nie ma zapisanego testu.
 - Wydania powstają automatycznie w GitHub Actions po wypchnięciu tagu `v*` ([`release.yml`](.github/workflows/release.yml)).
 
 ## 🚀 Szybki start (ze źródeł)
@@ -176,7 +176,7 @@ Pliki programu:
 
 - **Własne wiadomości:** podkreślony nick (oraz podkreślony `›` przy kolejnych wiadomościach z rzędu).
 - **Wiadomości do Ciebie** (wzmianka nicka na granicach słowa lub odpowiedź na Twoją wiadomość): delikatne ciepłe podświetlenie całego wiersza.
-- **Dźwięk:** krótki syntetyczny „pip” generowany w kodzie (bez plików audio), odtwarzany przez `afplay` (macOS) albo `pw-play` / `paplay` / `aplay` (Linux); gdy brak odtwarzacza, sygnał BEL. Własne wiadomości i zwykły ruch na kanale nie pipczą.
+- **Dźwięk:** krótki syntetyczny „pip” generowany w kodzie (bez plików audio), odtwarzany przez `afplay` (macOS), `pw-play` / `paplay` / `aplay` (Linux) albo `SoundPlayer` z PowerShell (Windows); gdy brak odtwarzacza, sygnał BEL. Własne wiadomości i zwykły ruch na kanale nie pipczą.
 
 ## 🧪 Rozwój
 
@@ -193,7 +193,7 @@ Projekt prowadzimy według zasad z [`CLAUDE.md`](CLAUDE.md): najpierw research w
 |---|---|
 | **v1** — czat, emotki, miniatury, odpowiedzi, historia | ✅ gotowe |
 | **M4** — animacje, linki i filmy w zewnętrznym odtwarzaczu | ✅ gotowe (weryfikacja w Ghostty/Kitty/WezTerm/foot/tmux czeka) |
-| Wiele kanałów, wzmianki i dźwięk | ✅ wdrożone (test dźwięku na żywo czeka) |
+| Wiele kanałów, wzmianki i dźwięk | ✅ wdrożone (dźwięk przy wzmiance potwierdzony na Windowsie; PW czeka na test) |
 | **M5** — ankiety, przypięte wiadomości, moderacja | 🔜 w planach |
 
 Szczegóły: [mapa drogowa](docs/roadmap.md) i [znane problemy](docs/known-issues.md).
@@ -207,7 +207,7 @@ Szczegóły: [mapa drogowa](docs/roadmap.md) i [znane problemy](docs/known-issue
 | [Architektura](docs/architecture.md) | warstwy klienta |
 | [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
 | [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo i świadome ograniczenia |
-| [ADR](docs/adr/) | zapis decyzji architektonicznych (12 sztuk) |
+| [ADR](docs/adr/) | zapis decyzji architektonicznych (13 sztuk) |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
 | [Wygląd klienta WWW](docs/ui-reference.md) | wzór interfejsu |
 | [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |

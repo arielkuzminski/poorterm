@@ -12,7 +12,7 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Wyłączenie:** `sound = false` w `config.toml`.
 
 ### Widok parzących wiadomości (24h) — wdrożony, do sprawdzenia na żywo
-- **Stan:** tryb `Mode::Hot` (`/hot`, `Ctrl+T`; [ADR-0012](adr/0012-hot-messages.md), *Proposed*) pokryty testami jednostkowymi (343 przechodzące testy po scaleniu z `main`), czeka na test na żywym czacie (m.in. zachowanie endpointu bez tokenu oraz strona poza zakresem).
+- **Stan:** tryb `Mode::Hot` (`/hot`, `Ctrl+T`; [ADR-0012](adr/0012-hot-messages.md), *Accepted*) pokryty testami jednostkowymi, czeka na test na żywym czacie (m.in. zachowanie endpointu bez tokenu oraz strona poza zakresem).
 
 ### Plusy i minusy na wiadomościach — wdrożone, do sprawdzenia na żywo
 - **Stan:** `+`/`-` w trybie wyboru ([ADR-0013](adr/0013-message-votes.md), *Accepted*); bilans przy nicku, tylko gdy różny od zera. Test na żywo z 2026-12-16 potwierdził odpowiedzi serwera na `1`, `-1` i `0`.
