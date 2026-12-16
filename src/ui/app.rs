@@ -778,7 +778,8 @@ impl App {
                 self.reply_to = Some(msg_id.to_string());
                 self.mode = Mode::Normal;
             }
-            KeyCode::Char('+') => return self.vote_selected(msg_id, 1),
+            // `=` to ten sam klawisz bez Shift na wielu układach (`+` wymaga wtedy Shift).
+            KeyCode::Char('+' | '=') => return self.vote_selected(msg_id, 1),
             KeyCode::Char('-') => return self.vote_selected(msg_id, -1),
             KeyCode::Char('s') => {
                 if let Some(m) = self.find_msg_mut(msg_id) {
@@ -1125,6 +1126,15 @@ mod tests {
         assert_eq!(app.channel.own_vote("m1"), 0);
         let actions = app.on_key(key(KeyCode::Char('-')), t0, 20);
         assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage -1 m1".into())]);
+    }
+
+    #[test]
+    fn equals_key_also_votes_plus_one() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 20);
+        let actions = app.on_key(key(KeyCode::Char('=')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage 1 m1".into())]);
     }
 
     #[test]
