@@ -21,4 +21,5 @@
 
 ## Stan M4.5 (2026-12-12)
 - **Zrobione:** syntetyczny „pip” (`src/sound.rs`) z `pw-play`/`paplay`/`aplay`/`afplay` i awaryjnym BEL; okno kanałów (`Ctrl+G`, `picker_key`), `/join`, lista `channels` w `config.toml`, pamięć kanałów w `channels.txt`; lista podpowiedzi nicków przy `Tab`; nawigacja `←`/`→` między zaznaczeniem a odpowiedzią.
-- **Nie zrobione:** test dźwięku na żywo (włącznik `sounds` z `SETTINGS`, research 10); dźwięk w WSL2/Windows poza BEL; osobny sygnał dla własnych słów kluczowych.
+- **Nie zrobione:** test dźwięku na żywo (włącznik `sounds` z `SETTINGS`, research 10); dźwięk w WSL2 poza BEL (Windows wdrożony 2026-12-12); osobny sygnał dla własnych słów kluczowych.
+- **Plusy i minusy na wiadomościach:** do decyzji w [ADR-0013](adr/0013-message-votes.md) (*Proposed*); po akceptacji i teście na żywo wchodzi do M5.

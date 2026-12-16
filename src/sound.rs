@@ -106,6 +106,7 @@ fn cooldown_elapsed(last: Option<Instant>, now: Instant) -> bool {
 }
 
 /// Próbuje kolejnych systemowych odtwarzaczy; `true`, gdy któryś zagrał.
+#[cfg(not(windows))]
 fn play_file(path: &Path) -> bool {
     let arg = path.as_os_str();
     let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
@@ -124,6 +125,29 @@ fn play_file(path: &Path) -> bool {
             .status()
             .is_ok_and(|status| status.success())
     })
+}
+
+/// Windows: `System.Media.SoundPlayer` z PowerShell 5.1 (jest w każdym Windows 10/11).
+/// Ścieżka idzie przez zmienną środowiskową, więc nie trzeba jej cytować w poleceniu.
+#[cfg(windows)]
+fn play_file(path: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    /// Flaga `CREATE_NO_WINDOW`: brak migającego okna konsoli przy każdym pipnięciu.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(New-Object System.Media.SoundPlayer $env:POORTERM_PIP).PlaySync()",
+        ])
+        .env("POORTERM_PIP", path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(test)]
