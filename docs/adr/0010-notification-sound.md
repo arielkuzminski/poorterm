@@ -38,6 +38,6 @@ Opcja **2 z BEL jako awaryjnym**:
 
 ## Aneks (2026-12-12): stan wdrożenia
 - Odtwarzacze: macOS `afplay`; Linux `pw-play` (PipeWire), zapasowo `paplay` i `aplay -q`.
-- Windows (natywny build): `powershell.exe` z `System.Media.SoundPlayer` (PowerShell 5.1, bez okna konsoli; ścieżka w zmiennej `POORTERM_PIP`). Wdrożone 2026-12-12 po zgłoszeniu z testów na Windowsie, która pokazała brak dźwięku przy BEL-u. Dźwięk na Windowsie czeka na potwierdzenie na żywo.
+- Windows (natywny build): `powershell.exe` z `System.Media.SoundPlayer` (PowerShell 5.1, bez okna konsoli; ścieżka w zmiennej `POORTERM_PIP`). Wdrożone 2026-12-12 po zgłoszeniu z testów na Windowsie, która pokazała brak dźwięku przy BEL-u. Dźwięk przy wzmiance na Windowsie potwierdzono na żywo 2026-12-16; PW z drugiego konta jeszcze nie sprawdzono.
 - WSL2 (build Linuksa) nadal korzysta tylko z `pw-play`/`paplay`/`aplay`, a w WSL zwykle ich nie ma, więc działa BEL. Wyjście przez `powershell.exe` z WSL jest osobną decyzją.
 - Między sygnałami obowiązuje odstęp 300 ms.
