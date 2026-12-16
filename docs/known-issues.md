@@ -7,8 +7,13 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 ### Dźwięk przy wzmiance i odpowiedzi do mnie — wdrożony, do przetestowania
 - **Oczekiwane:** jak w przeglądarce, czat pipczy, gdy ktoś oznaczy mój nick, odpowie na moją wiadomość albo napisze prywatnie.
 - **Stan:** syntetyczny „pip” (`src/sound.rs`, [ADR-0010](adr/0010-notification-sound.md)) wdrożony bez zamknięcia [researchu 10](research/10-mentions-and-sound.md) (decyzja właściciela, 2026-12-12). Wymaga testu na żywo: karta w tle, linia `SETTINGS` z `sounds`.
-- **Odtwarzacze:** macOS `afplay`; Linux `pw-play`, `paplay`, `aplay`. W WSL2/Windows brak odtwarzacza, więc działa tylko BEL (bywa wyciszony przez terminal).
+- **Odtwarzacze:** macOS `afplay`; Linux `pw-play`, `paplay`, `aplay`; Windows `powershell.exe` (`SoundPlayer`, wdrożone 2026-12-12). W WSL2 brak odtwarzacza, więc działa tylko BEL (bywa wyciszony przez terminal).
+- **Do potwierdzenia na Windowsie:** czy pip słychać przy wzmiance i PW (po wdrożeniu 2026-12-12 nie było jeszcze testu na żywo).
 - **Wyłączenie:** `sound = false` w `config.toml`.
+
+### Plusy i minusy na wiadomościach — brak w terminalu
+- **Oczekiwane:** można ocenić wiadomość (+1 / −1) i widać wynik, jak w przeglądarce.
+- **Stan:** nie ma klawisza do oceny ani wyświetlania wyniku. Protokół jest opisany w [research 07](research/07-polls-pins-status-moderation.md); wymagane decyzje i test na żywo w [ADR-0013](adr/0013-message-votes.md) (*Proposed*).
 
 ### Kodowanie UTF-8 na Windowsie
 - **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.
