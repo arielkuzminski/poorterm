@@ -43,6 +43,8 @@ pub enum ServerEvent {
     Embed { channel: String, msgid: String, embed: Embed },
     Attachment { channel: String, msgid: String, attachment: Attachment },
     ClearMessage { channel: String, msgid: String },
+    /// Ocena wiadomości (`VOTEMESSAGE`, znacznik `poorchat.net/vote`): `vote` to 1, 0 albo -1.
+    Vote { channel: String, msgid: String, nick: String, vote: i32 },
     ClearUser { channel: String, nick: String },
     Emoticon { channel: String, action: String, emote: EmoteDef },
     Settings(Value),
@@ -133,6 +135,7 @@ impl Decoder {
             "PRIVMSG" | "NOTICE" => self.chat(msg),
             "EMBED" => one(embed_event(&msg)),
             "ATTACHMENT" => one(attachment_event(&msg)),
+            "VOTEMESSAGE" => one(vote_event(&msg)),
             "CLEARMESSAGE" => one(match (msg.params.first(), msg.params.get(1)) {
                 (Some(ch), Some(id)) => ServerEvent::ClearMessage { channel: ch.clone(), msgid: id.clone() },
                 _ => ServerEvent::Other(msg),
@@ -302,6 +305,21 @@ fn json_param(msg: &RawMessage, index: usize) -> Option<Value> {
     serde_json::from_str(msg.params.get(index)?).ok()
 }
 
+/// `VOTEMESSAGE #kanał <msgid>` ze znacznikiem `poorchat.net/vote={"user_name","vote"}`.
+fn vote_event(msg: &RawMessage) -> ServerEvent {
+    let channel = msg.params.first().cloned().unwrap_or_default();
+    let msgid = msg.params.get(1).cloned();
+    let body = msg.tag("poorchat.net/vote").and_then(|v| serde_json::from_str::<Value>(v).ok());
+    let nick = body.as_ref().and_then(|b| b.get("user_name")).and_then(Value::as_str).map(str::to_string);
+    let vote = body.as_ref().and_then(|b| b.get("vote")).and_then(Value::as_i64);
+    match (msgid, nick, vote) {
+        (Some(msgid), Some(nick), Some(vote)) if (-1..=1).contains(&vote) => {
+            ServerEvent::Vote { channel, msgid, nick, vote: vote as i32 }
+        }
+        _ => ServerEvent::Other(msg.clone()),
+    }
+}
+
 fn embed_event(msg: &RawMessage) -> ServerEvent {
     let channel = msg.params.first().cloned().unwrap_or_default();
     let embed = json_param(msg, 1).and_then(|v| parse_embed_value(&v));
@@ -411,6 +429,28 @@ mod tests {
         let mut dec = Decoder::new();
         let events = feed_all(&mut dec, &[":nick2!u@h PRIVMSG #pancernik :bardzo długa wiadomość"]);
         assert!(matches!(&events[0], ServerEvent::Message(l) if l.text == "bardzo długa wiadomość"));
+    }
+
+    #[test]
+    fn votemessage_parses_nick_and_value() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            r#"@poorchat.net/vote={"user_id":\s81730,\s"user_name":\s"Wotan91",\s"vote":\s-1} :beagle.poorchat.net VOTEMESSAGE #pancernik3 34f40dd2-aaaa"#,
+        ]);
+        let ServerEvent::Vote { channel, msgid, nick, vote } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(channel, "#pancernik3");
+        assert_eq!(msgid, "34f40dd2-aaaa");
+        assert_eq!(nick, "Wotan91");
+        assert_eq!(*vote, -1);
+    }
+
+    #[test]
+    fn votemessage_rejects_out_of_range_value() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            r#"@poorchat.net/vote={"user_name": "x", "vote": 5} :s VOTEMESSAGE #k m1"#,
+        ]);
+        assert!(matches!(events[0], ServerEvent::Other(_)), "{events:?}");
     }
 
     #[test]

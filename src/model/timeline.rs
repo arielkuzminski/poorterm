@@ -171,6 +171,7 @@ mod tests {
             attachments: vec![],
             embeds: vec![],
             score: None,
+            votes: vec![],
         });
         m.touch();
         m

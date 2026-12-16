@@ -613,6 +613,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
                     let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
                     if let Some(ch) = channel_mut(app, &for_channel) {
                         ch.timeline.merge_history(messages);
+                        ch.apply_history_votes(&items);
                     }
                 }
                 Err(e) if active => app.status = format!("historia: {e}"),
@@ -628,7 +629,11 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
             match result {
                 Ok(items) => {
                     let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
-                    let added = channel_mut(app, &for_channel).map(|ch| ch.timeline.prepend_older(messages));
+                    let added = channel_mut(app, &for_channel).map(|ch| {
+                        let n = ch.timeline.prepend_older(messages);
+                        ch.apply_history_votes(&items);
+                        n
+                    });
                     if active && added == Some(0) {
                         app.status = String::from("to już początek historii (lub limit bufora)");
                     }

@@ -4,7 +4,7 @@
 //! a upływ czasu przez `tick`. Model nie robi I/O.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -16,6 +16,7 @@ use super::{
     timeline::Timeline,
 };
 use crate::{
+    api::HistoryItem,
     emotes::EmoteSet,
     irc::session::{Caps, MultilineLimits},
     poorchat::{
@@ -72,6 +73,17 @@ pub struct Channel {
     orphans: Vec<(Instant, Orphan)>,
     /// Limity `multiline` z negocjacji CAP; `None` = serwer nie potwierdził (wtedy bez `BATCH`).
     multiline: Option<MultilineLimits>,
+    /// Głosy per wiadomość: `msgid` → (nick w `user_key`, wartość 1 lub -1). Zero nie jest przechowywane.
+    votes: HashMap<String, BTreeMap<String, i32>>,
+    /// Własne oceny wysłane, bez echa serwera (cofane po `ECHO_TIMEOUT`).
+    pending_votes: HashMap<String, PendingVote>,
+}
+
+/// Własna ocena wysłana do serwera: wartość sprzed wysłania i chwila wysłania.
+#[derive(Clone, Copy, Debug)]
+struct PendingVote {
+    prev: i32,
+    sent: Instant,
 }
 
 /// Klucz użytkownika w `Channel::users`.
@@ -105,6 +117,8 @@ impl Channel {
             blocked: HashSet::new(),
             orphans: Vec::new(),
             multiline: None,
+            votes: HashMap::new(),
+            pending_votes: HashMap::new(),
         }
     }
 
@@ -127,6 +141,7 @@ impl Channel {
             ServerEvent::Embed { channel, .. }
             | ServerEvent::Attachment { channel, .. }
             | ServerEvent::ClearMessage { channel, .. }
+            | ServerEvent::Vote { channel, .. }
             | ServerEvent::ClearUser { channel, .. }
             | ServerEvent::Names { channel, .. }
             | ServerEvent::Mode { channel, .. }
@@ -165,6 +180,7 @@ impl Channel {
                 }
             }
             ServerEvent::ClearMessage { msgid, .. } => self.clear_message(msgid),
+            ServerEvent::Vote { msgid, nick, vote, .. } => self.on_vote(msgid, nick, *vote),
             ServerEvent::ClearUser { nick, .. } => {
                 self.timeline.remove_nick(nick);
             }
@@ -392,7 +408,8 @@ impl Channel {
     }
 
     /// Upływ czasu: oczekujące bez echa → `Failed`, stare sieroty usuwane.
-    pub fn tick(&mut self, now: Instant) {
+    /// Zwraca liczbę własnych ocen cofniętych, bo serwer ich nie potwierdził.
+    pub fn tick(&mut self, now: Instant) -> usize {
         for m in self.timeline.iter_mut() {
             if let MessageState::Pending { sent } = m.state && now.duration_since(sent) >= ECHO_TIMEOUT {
                 m.state = MessageState::Failed;
@@ -401,6 +418,72 @@ impl Channel {
         }
         self.outbox.expired(now);
         self.orphans.retain(|(t, _)| now.duration_since(*t) < ORPHAN_TTL);
+        let expired: Vec<String> = self
+            .pending_votes
+            .iter()
+            .filter(|(_, p)| now.duration_since(p.sent) >= ECHO_TIMEOUT)
+            .map(|(msgid, _)| msgid.clone())
+            .collect();
+        let me = self.my_nick.clone();
+        for msgid in &expired {
+            if let Some(p) = self.pending_votes.remove(msgid) {
+                self.on_vote(msgid, &me, p.prev);
+            }
+        }
+        expired.len()
+    }
+
+    /// Zapisuje głos `nick` na wiadomości `msgid` (0 usuwa) i przelicza bilans.
+    fn on_vote(&mut self, msgid: &str, nick: &str, vote: i32) {
+        let key = user_key(nick);
+        let entry = self.votes.entry(msgid.to_string()).or_default();
+        if vote == 0 {
+            entry.remove(&key);
+        } else {
+            entry.insert(key.clone(), vote);
+        }
+        if entry.is_empty() {
+            self.votes.remove(msgid);
+        }
+        if !self.my_nick.is_empty() && key == user_key(&self.my_nick) {
+            self.pending_votes.remove(msgid);
+        }
+        self.refresh_score(msgid);
+    }
+
+    /// Bilans netto w `Message::score` (`None`, gdy suma wynosi 0).
+    fn refresh_score(&mut self, msgid: &str) {
+        let sum: i32 = self.votes.get(msgid).map_or(0, |v| v.values().sum());
+        let score = (sum != 0).then_some(sum);
+        if let Some(m) = self.timeline.get_mut(msgid)
+            && m.score != score
+        {
+            m.score = score;
+            m.touch();
+        }
+    }
+
+    /// Własna ocena wiadomości (0 = brak głosu).
+    pub fn own_vote(&self, msgid: &str) -> i32 {
+        self.votes.get(msgid).and_then(|v| v.get(&user_key(&self.my_nick))).copied().unwrap_or(0)
+    }
+
+    /// Ustawia własną ocenę od razu (optymistycznie) i czeka na echo serwera albo cofnięcie po timeoucie.
+    pub fn begin_vote(&mut self, msgid: &str, value: i32, now: Instant) {
+        let prev = self.own_vote(msgid);
+        let me = self.my_nick.clone();
+        self.on_vote(msgid, &me, value);
+        self.pending_votes.insert(msgid.to_string(), PendingVote { prev, sent: now });
+    }
+
+    /// Zasila głosy z historii REST (`votes[]`) dla wiadomości już w buforze.
+    pub fn apply_history_votes(&mut self, items: &[HistoryItem]) {
+        for item in items {
+            for (nick, vote) in item.votes.iter().filter(|(_, v)| *v != 0) {
+                self.votes.entry(item.id.clone()).or_default().insert(user_key(nick), *vote);
+            }
+            self.refresh_score(&item.id);
+        }
     }
 
     /// Nicki od najbardziej aktywnych (do dopełniania klawiszem Tab).
@@ -595,6 +678,52 @@ mod tests {
     }
 
     #[test]
+    fn votes_sum_into_score_and_zero_hides_it() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Message(line("m1", "nick1", "tekst")), t0);
+        let vote = |nick: &str, v: i32| ServerEvent::Vote {
+            channel: "#pancernik".into(),
+            msgid: "m1".into(),
+            nick: nick.into(),
+            vote: v,
+        };
+        c.apply(&vote("a", 1), t0);
+        c.apply(&vote("b", 1), t0);
+        c.apply(&vote("c", -1), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, Some(1));
+        c.apply(&vote("a", 0), t0);
+        c.apply(&vote("b", 0), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, Some(-1));
+        c.apply(&vote("c", 0), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, None, "suma 0 nie pokazuje bilansu");
+    }
+
+    #[test]
+    fn own_vote_is_reverted_without_echo_and_kept_with_echo() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Message(line("m1", "nick1", "tekst")), t0);
+        c.begin_vote("m1", 1, t0);
+        assert_eq!(c.own_vote("m1"), 1);
+        assert_eq!(c.timeline.get("m1").unwrap().score, Some(1));
+        assert_eq!(c.tick(t0 + ECHO_TIMEOUT - Duration::from_secs(1)), 0);
+        assert_eq!(c.own_vote("m1"), 1);
+        assert_eq!(c.tick(t0 + ECHO_TIMEOUT), 1);
+        assert_eq!(c.own_vote("m1"), 0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, None);
+
+        c.begin_vote("m1", -1, t0);
+        c.apply(
+            &ServerEvent::Vote { channel: "#pancernik".into(), msgid: "m1".into(), nick: "Wotan91".into(), vote: -1 },
+            t0,
+        );
+        assert_eq!(c.own_vote("m1"), -1);
+        assert_eq!(c.tick(t0 + ECHO_TIMEOUT * 2), 0, "echo potwierdza, nic nie cofamy");
+        assert_eq!(c.own_vote("m1"), -1);
+    }
+
+        #[test]
     fn clear_message_removes_and_marks_replies_deleted() {
         let mut c = chan();
         let t0 = Instant::now();

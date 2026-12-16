@@ -37,6 +37,8 @@ pub struct HistoryItem {
     pub embeds: Vec<Embed>,
     /// Bilans głosów (np. `+22` w parzących wiadomościach); `None` w zwykłej historii.
     pub score: Option<i32>,
+    /// Głosy `(nick, wartość)` z pola `votes` historii REST.
+    pub votes: Vec<(String, i32)>,
 }
 
 /// Strona parzących wiadomości (`GET /api/channels/<id>/messages/hot?range=24&page=<n>`).
@@ -100,6 +102,20 @@ fn parse_history(data: &Value) -> Vec<HistoryItem> {
         .unwrap_or_default()
 }
 
+/// Lista głosów z `votes[]`: nick z `user.name`, wartość z `vote`. Błędne wpisy są pomijane.
+fn parse_votes_list(v: &Value) -> Vec<(String, i32)> {
+    let Some(arr) = v.get("votes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|x| {
+            let nick = x.get("user").and_then(|u| u.get("name")).and_then(Value::as_str)?;
+            let vote = x.get("vote").and_then(Value::as_i64)?;
+            ((-1..=1).contains(&vote)).then(|| (nick.to_string(), vote as i32))
+        })
+        .collect()
+}
+
 fn parse_votes_score(v: &Value) -> Option<i32> {
     let arr = v.get("votes")?.as_array()?;
     let sum: i64 = arr.iter().filter_map(|x| x.get("vote").and_then(Value::as_i64)).sum();
@@ -143,6 +159,7 @@ fn parse_history_item(v: &Value, with_score: bool) -> Option<HistoryItem> {
             .map(|a| a.iter().filter_map(parse_embed_value).collect())
             .unwrap_or_default(),
         score: if with_score { parse_votes_score(v).or(Some(0)) } else { None },
+        votes: parse_votes_list(v),
         id,
     })
 }

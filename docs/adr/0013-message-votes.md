@@ -1,6 +1,6 @@
 # ADR-0013: Plusy i minusy na wiadomościach
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-16)
 - **Data:** 2026-12-12
 - **Powiązany research:** [07 — ankiety, przypięte, status, moderacja](../research/07-polls-pins-status-moderation.md) (sekcja „Ocena wiadomości” i „Test wysyłania”), [01 — protokół i znaczniki](../research/01-protocol-and-tags.md) (wiersz `poorchat.net/vote`), [05 — osadzenia i pole `votes` w historii](../research/05-video-and-embeds.md)
 
@@ -31,8 +31,14 @@
 - Brak nowych zależności; brak zmian w layoutach poza jednym znacznikiem przy wiadomości.
 - Odmowa serwera (brak odpowiedzi) nie zostawia zaznaczonego głosu dłużej niż kilka sekund.
 
-## Decyzja (propozycja, wymaga akceptacji)
-Propozycja: **A.1 + B.1 + C.1**. Przed akceptacją trzeba wykonać test na żywo (poniżej). Bez niego nie wiemy, jak zachowuje się zmiana głosu i wartość `0`.
+## Decyzja (zaakceptowana 2026-12-16)
+Wariant **A.1 + B.1 + C.1**:
+- `+` i `-` w trybie wyboru wiadomości wysyłają `.votemessage 1` / `-1`. Ponowne naciśnięcie tego samego klawisza cofa głos (wysyła `0`).
+- Bilans netto przy nicku, tylko gdy różny od zera.
+- Stan głosów per nick, zasilany zdarzeniami `VOTEMESSAGE` i historią REST `votes[]`. Własną ocenę pokazujemy od razu (optymistycznie); bez echa serwera w 10 s (`ECHO_TIMEOUT`) stan się cofa i pojawia się komunikat „serwer nie przyjął oceny”.
+- Nie oceniamy własnych wiadomości (lokalna blokada, bez wysyłania).
+
+Test na żywo wykonany 2026-12-16 (sekcja poniżej) potwierdził odpowiedzi serwera na wszystkie trzy wartości.
 
 ## Test na żywo (przed *Accepted*)
 Wymaga **wyraźnej zgody użytkownika**, bo to działanie na jego koncie (`CLAUDE.md`: research na koncie tylko do odczytu; bez zgody nic nie wysyłamy):

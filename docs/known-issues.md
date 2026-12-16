@@ -14,9 +14,10 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 ### Widok parzących wiadomości (24h) — wdrożony, do sprawdzenia na żywo
 - **Stan:** tryb `Mode::Hot` (`/hot`, `Ctrl+T`; [ADR-0012](adr/0012-hot-messages.md), *Proposed*) pokryty testami jednostkowymi (343 przechodzące testy po scaleniu z `main`), czeka na test na żywym czacie (m.in. zachowanie endpointu bez tokenu oraz strona poza zakresem).
 
-### Plusy i minusy na wiadomościach — brak w terminalu
-- **Oczekiwane:** można ocenić wiadomość (+1 / −1) i widać wynik, jak w przeglądarce.
-- **Stan:** nie ma klawisza do oceny ani wyświetlania wyniku. Protokół jest opisany w [research 07](research/07-polls-pins-status-moderation.md); wymagane decyzje i test na żywo w [ADR-0013](adr/0013-message-votes.md) (*Proposed*).
+### Plusy i minusy na wiadomościach — wdrożone, do sprawdzenia na żywo
+- **Stan:** `+`/`-` w trybie wyboru ([ADR-0013](adr/0013-message-votes.md), *Accepted*); bilans przy nicku, tylko gdy różny od zera. Test na żywo z 2026-12-16 potwierdził odpowiedzi serwera na `1`, `-1` i `0`.
+- **Do sprawdzenia:** czy po `-1` REST pokazuje jeden głos (zmiana zastępuje `+1`), wyświetlanie w tabeli po ponownym wejściu na kanał oraz porównanie z klientem WWW.
+- **Znane ograniczenie:** oceniona wiadomość nie zlewa się już z poprzednią tego samego autora (bilans przerywa grupowanie).
 
 ### Kodowanie UTF-8 na Windowsie
 - **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.

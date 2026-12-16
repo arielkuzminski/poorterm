@@ -390,7 +390,9 @@ impl App {
     /// a więc trzeba przerysować ekran.
     pub fn on_tick(&mut self, now: Instant) -> bool {
         let before = self.channel.timeline.revision();
-        self.channel.tick(now);
+        if self.channel.tick(now) > 0 {
+            self.status = String::from("serwer nie przyjął oceny");
+        }
         self.channel.timeline.revision() != before
     }
 
@@ -439,6 +441,29 @@ impl App {
             .timeline
             .iter()
             .find(|m| m.id.as_deref() == Some(key) || m.label.as_deref() == Some(key))
+    }
+
+    /// `+`/`-` na zaznaczonej wiadomości: wysyła `.votemessage`; ta sama wartość drugi raz cofa głos.
+    fn vote_selected(&mut self, msg_id: &str, value: i32) -> Vec<Action> {
+        let Some(m) = self.find_msg(msg_id) else {
+            return Vec::new();
+        };
+        let Some(id) = m.id.clone() else {
+            self.status = String::from("ta wiadomość nie ma jeszcze numeru z serwera, poczekaj chwilę");
+            return Vec::new();
+        };
+        if !self.channel.my_nick.is_empty() && m.nick.eq_ignore_ascii_case(&self.channel.my_nick) {
+            self.status = String::from("nie oceniasz własnych wiadomości");
+            return Vec::new();
+        }
+        let desired = if self.channel.own_vote(&id) == value { 0 } else { value };
+        self.channel.begin_vote(&id, desired, Instant::now());
+        self.status = match desired {
+            1 => String::from("+1 wysłane"),
+            -1 => String::from("-1 wysłane"),
+            _ => String::from("głos cofnięty"),
+        };
+        vec![Action::SendLine(format!("PRIVMSG {} :.votemessage {desired} {id}", self.channel.name))]
     }
 
     fn find_msg_mut(&mut self, key: &str) -> Option<&mut Message> {
@@ -753,6 +778,8 @@ impl App {
                 self.reply_to = Some(msg_id.to_string());
                 self.mode = Mode::Normal;
             }
+            KeyCode::Char('+') => return self.vote_selected(msg_id, 1),
+            KeyCode::Char('-') => return self.vote_selected(msg_id, -1),
             KeyCode::Char('s') => {
                 if let Some(m) = self.find_msg_mut(msg_id) {
                     m.spoiler_revealed = !m.spoiler_revealed;
@@ -1085,6 +1112,42 @@ mod tests {
     }
 
     #[test]
+    fn plus_and_minus_send_votemessage_and_repeat_cancels() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 20);
+        let actions = app.on_key(key(KeyCode::Char('+')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage 1 m1".into())]);
+        assert_eq!(app.channel.own_vote("m1"), 1);
+        assert_eq!(app.channel.timeline.get("m1").unwrap().score, Some(1));
+        let actions = app.on_key(key(KeyCode::Char('+')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage 0 m1".into())]);
+        assert_eq!(app.channel.own_vote("m1"), 0);
+        let actions = app.on_key(key(KeyCode::Char('-')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage -1 m1".into())]);
+    }
+
+    #[test]
+    fn own_message_cannot_be_voted() {
+        let mut app = app_with(&["@msgid=m2 :Wotan91!u@h PRIVMSG #pancernik :moja"]);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 20);
+        assert!(app.on_key(key(KeyCode::Char('+')), t0, 20).is_empty());
+        assert_eq!(app.status, "nie oceniasz własnych wiadomości");
+    }
+
+    #[test]
+    fn vote_without_server_echo_is_reverted_on_tick() {
+        let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
+        let t0 = Instant::now();
+        app.on_key(key(KeyCode::Up), t0, 20);
+        app.on_key(key(KeyCode::Char('+')), t0, 20);
+        app.on_tick(t0 + std::time::Duration::from_secs(60));
+        assert_eq!(app.channel.own_vote("m1"), 0);
+        assert_eq!(app.status, "serwer nie przyjął oceny");
+    }
+
+        #[test]
     fn select_reply_then_send_has_reply_tag() {
         let mut app = app_with(&["@msgid=m1 :nick1!u@h PRIVMSG #pancernik :pierwsza"]);
         let t0 = Instant::now();
@@ -1631,6 +1694,7 @@ mod tests {
                 vec![]
             },
             score: Some(score),
+            votes: vec![],
         };
         HotPage {
             page,
