@@ -19,6 +19,7 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | 10 | [Wzmianki, odpowiedzi do mnie i dźwięk](10-mentions-and-sound.md) | w toku | M1 | 0010 (Accepted) |
 | 11 | [Lista kanałów i podpowiedzi nicków](11-channel-list-and-completion.md) | zakończony | M1 | 0011 (Accepted) |
 | 12 | [Parzące wiadomości (24h)](12-hot-messages.md) | zakończony | M5 | 0012 (Accepted) |
+| 13 | [Grafika i emotki w Konsole (Fedora)](13-konsole-graphics.md) | zakończony | M2 | 0003, 0014 (Accepted) |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |

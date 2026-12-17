@@ -23,6 +23,15 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.
 - **Do uzupełnienia:** objawy (które znaki, w jakiej powłoce).
 
+### Konsole (Fedora) — Sixel w trybie auto, do obserwacji na żywo
+- **Stan:** tryb `auto` w Konsole wykrywa Sixel własną sondą (DA1 atrybut `4` + `CSI 16t`; [ADR-0014](adr/0014-konsole-sixel-detection.md), [research 13](research/13-konsole-graphics.md)). Test z `--protocol=sixel` na Konsole 26.12 dał ostre emotki i obrazki.
+- **Do obserwacji:** znane błędy Sixela w Konsole (KDE 456354 — tekst nadpisuje obraz; 510927 — obraz w złym wierszu). Przy przewijaniu i nadpisywaniu tekstu trzeba sprawdzić, czy się pojawiają.
+- **Zoom czcionki:** rozmiar komórki w pikselach jest liczony raz przy starcie, więc po zmianie zoomu proporcje Sixela mogą być złe; zmiana rozmiaru okna jej nie odświeża. Obejście: restart programu.
+- **Brak odpowiedzi terminala:** półbloki (jak dotąd); wymuszenie `--protocol=sixel` pomija sondę.
+- **Dźwięk pipa w Konsole:** `pw-play` może zakończyć się sukcesem przy wyciszonym sinku, a BEL zależy od ustawień dzwonka w profilu i powiadomień KDE — brak potwierdzenia na żywo.
+- **Otwieranie linków:** `o` używa `xdg-open` i nie pokazuje błędu, gdy przeglądarka nie zostanie otwarta (kod wyjścia jest ignorowany).
+- **Klawisze:** `Alt+↑` i `Ctrl+↑` mogą być przechwytywane przez skróty KWin/KDE; `↑` i `j`/`k` działają.
+
 ### Niezweryfikowane terminale i platformy
 - Na żywo sprawdzono tylko iTerm2 i Terminal.app (macOS) — to deklaracja autora PR z [ADR-0007](adr/0007-cross-platform-macos-linux.md) i [ADR-0008](adr/0008-animations.md); poprawki po code review nie były ponownie sprawdzane na żywo na macOS ani w iTerm2.
 - Kod `cfg(unix)` (m.in. odczyt odpowiedzi terminala przez `libc::poll`, prawa `0600`) zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04, Rust 1.100.1: 313 testów, `clippy` bez ostrzeżeń); na Windowsie przechodzi 310 testów. Stan z 2026-12-12 (Fedora, Linux): 338 testów przechodzi.

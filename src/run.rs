@@ -449,7 +449,8 @@ fn handle_action(
         }
         Action::OpenPlayer(url) => {
             if let Err(e) = opener::open_with_player(ctx.player.as_deref(), &url) {
-                app.status = format!("nie udało się uruchomić odtwarzacza: {e}");
+                let program = ctx.player.as_deref().and_then(|p| p.first()).map_or("odtwarzacz", String::as_str);
+                app.status = format!("nie udało się uruchomić odtwarzacza „{program}”: {e}");
             }
         }
         Action::LoadOlder => match (&ctx.token, app.channel.timeline.oldest_id(), app.channel.id) {
@@ -1116,7 +1117,7 @@ const ITERM2_QUERY_TIMEOUT: Duration = Duration::from_millis(300);
 /// Zbiera odpowiedź terminala bajt po bajcie aż do końca DA1 (`ESC [ ? ... c`), limitu 256 B
 /// albo ciszy (`next` zwraca `None` po przekroczeniu czasu lub EOF).
 #[cfg_attr(not(unix), allow(dead_code))]
-fn collect_iterm2_reply(mut next: impl FnMut() -> Option<u8>) -> Vec<u8> {
+fn collect_da1_reply(mut next: impl FnMut() -> Option<u8>) -> Vec<u8> {
     let mut buf = Vec::with_capacity(128);
     let mut in_da1 = false;
     while buf.len() < 256 {
@@ -1164,7 +1165,7 @@ fn query_iterm2_cell_size() -> Option<(u16, u16)> {
         out.write_all(b"\x1b]1337;ReportCellSize\x07\x1b[c").ok()?;
         out.flush().ok()?;
         let deadline = Instant::now() + ITERM2_QUERY_TIMEOUT;
-        let buf = collect_iterm2_reply(|| read_stdin_byte_until(deadline));
+        let buf = collect_da1_reply(|| read_stdin_byte_until(deadline));
         parse_iterm2_cell_size(&String::from_utf8_lossy(&buf))
     })();
     let _ = crossterm::terminal::disable_raw_mode();
@@ -1177,8 +1178,86 @@ fn query_iterm2_cell_size() -> Option<(u16, u16)> {
     None
 }
 
+/// Czy działamy w Konsole (KDE). Zmienna `KONSOLE_VERSION` jest ustawiana przez samą Konsole.
+fn is_konsole() -> bool {
+    std::env::var("KONSOLE_VERSION").is_ok_and(|v| !v.is_empty())
+}
+
+/// Parsuje odpowiedzi na `CSI 16 t` (`ESC [ 6 ; <h> ; <w> t`, rozmiar komórki w pikselach)
+/// i DA1 (`ESC [ ? <attr> ; ... c`). Zwraca `(sixel, rozmiar komórki)`; atrybut DA1 `4` oznacza Sixel.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_konsole_reply(reply: &str) -> (bool, Option<(u16, u16)>) {
+    let sixel = reply
+        .split("\x1b[?")
+        .nth(1)
+        .and_then(|rest| rest.split('c').next())
+        .is_some_and(|attrs| attrs.split(';').any(|a| a.trim() == "4"));
+    let cell = reply.split("\x1b[6;").nth(1).and_then(|rest| rest.split('t').next()).and_then(|body| {
+        let mut parts = body.split(';');
+        let h: u16 = parts.next()?.trim().parse().ok()?;
+        let w: u16 = parts.next()?.trim().parse().ok()?;
+        (w > 0 && h > 0).then_some((w, h))
+    });
+    (sixel, cell)
+}
+
+/// Rozmiar komórki z `TIOCGWINSZ` (piksele okna podzielone przez liczbę kolumn i wierszy),
+/// używany, gdy terminal nie odpowie na `CSI 16 t`.
+#[cfg(unix)]
+fn window_cell_size() -> Option<(u16, u16)> {
+    let ws = crossterm::terminal::window_size().ok()?;
+    if ws.columns == 0 || ws.rows == 0 || ws.width == 0 || ws.height == 0 {
+        return None;
+    }
+    Some((ws.width / ws.columns, ws.height / ws.rows))
+}
+
+/// Łączny limit czasu na odpowiedź Konsole (`CSI 16 t` + DA1).
+#[cfg_attr(not(unix), allow(dead_code))]
+const KONSOLE_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Sonda Sixela w Konsole. Biblioteka `ratatui-image` wyłącza Sixel dla `KONSOLE_VERSION`
+/// (ich własna czarna lista), więc pytamy terminal sami: `CSI 16 t` i DA1.
+/// Sixel włączamy tylko, gdy DA1 go zgłasza; w innym razie `None` (półbloki).
+#[cfg(unix)]
+fn query_konsole_sixel() -> Option<Picker> {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return None;
+    }
+    crossterm::terminal::enable_raw_mode().ok()?;
+    let result = (|| {
+        let mut out = io::stdout();
+        out.write_all(b"\x1b[16t\x1b[c").ok()?;
+        out.flush().ok()?;
+        let deadline = Instant::now() + KONSOLE_QUERY_TIMEOUT;
+        let buf = collect_da1_reply(|| read_stdin_byte_until(deadline));
+        Some(parse_konsole_reply(&String::from_utf8_lossy(&buf)))
+    })();
+    let _ = crossterm::terminal::disable_raw_mode();
+    let (sixel, cell) = result?;
+    if !sixel {
+        return None;
+    }
+    let (w, h) = cell.or_else(window_cell_size)?;
+    #[allow(deprecated)]
+    let mut picker = Picker::from_fontsize(FontSize::new(w, h));
+    picker.set_protocol_type(ProtocolType::Sixel);
+    Some(picker)
+}
+
+/// Konsole bez sondy nie wspiera Sixela w bibliotece (czarna lista), więc poza unixem nie pytamy.
+#[cfg(not(unix))]
+fn query_konsole_sixel() -> Option<Picker> {
+    None
+}
+
 /// Zapytanie terminala o protokół i rozmiar komórki; bezpieczny zapas to półbloki (ADR-0003).
 fn build_picker(mode: ImageProtocol) -> Picker {
+    // Auto w Konsole: własna sonda Sixela (ADR-0014). Bez odpowiedzi lub bez Sixela — półbloki.
+    if mode == ImageProtocol::Auto && is_konsole() {
+        return query_konsole_sixel().unwrap_or_else(Picker::halfblocks);
+    }
     let iterm2 = is_iterm2();
     let prefer_iterm2 = mode == ImageProtocol::Auto && iterm2;
     let mut options = QueryStdioOptions::default();
@@ -1234,6 +1313,30 @@ mod tests {
         ) -> Result<crate::net::HttpResponse, NetError> {
             panic!("awaria");
         }
+    }
+
+    #[test]
+    fn konsole_reply_reports_sixel_and_cell_size() {
+        let reply = "\x1b[6;20;10t\x1b[?64;1;2;4;6;22c";
+        assert_eq!(parse_konsole_reply(reply), (true, Some((10, 20))));
+    }
+
+    #[test]
+    fn konsole_reply_without_sixel_attribute_is_not_sixel() {
+        let reply = "\x1b[6;20;10t\x1b[?64;1;2;6;22c";
+        assert_eq!(parse_konsole_reply(reply), (false, Some((10, 20))));
+    }
+
+    #[test]
+    fn konsole_reply_without_cell_size_keeps_sixel_flag() {
+        assert_eq!(parse_konsole_reply("\x1b[?62;4c"), (true, None));
+    }
+
+    #[test]
+    fn konsole_reply_rejects_zero_or_garbage() {
+        assert_eq!(parse_konsole_reply(""), (false, None));
+        assert_eq!(parse_konsole_reply("\x1b[6;0;10t\x1b[?62;4c"), (true, None));
+        assert_eq!(parse_konsole_reply("\x1b[6;abc;10t"), (false, None));
     }
 
     #[test]
@@ -1451,13 +1554,13 @@ mod tests {
     fn iterm2_reply_collection_stops_on_da1_silence_and_limit() {
         let reply = b"\x1b]1337;ReportCellSize=16.0;8.0;1.0\x07\x1b[?62;4cNADMIAR";
         let mut it = reply.iter().copied();
-        let buf = collect_iterm2_reply(|| it.next());
+        let buf = collect_da1_reply(|| it.next());
         assert!(buf.ends_with(b"4c"), "{buf:?}");
         assert_eq!(parse_iterm2_cell_size(&String::from_utf8_lossy(&buf)), Some((8, 16)));
         // Cisza (timeout) kończy zbieranie bez zawieszenia.
-        assert!(collect_iterm2_reply(|| None).is_empty());
+        assert!(collect_da1_reply(|| None).is_empty());
         // Limit 256 B przy niekończącym się strumieniu.
-        assert_eq!(collect_iterm2_reply(|| Some(b'x')).len(), 256);
+        assert_eq!(collect_da1_reply(|| Some(b'x')).len(), 256);
     }
 
     #[test]
