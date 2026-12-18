@@ -249,7 +249,13 @@ fn event_loop(
         if dirty {
             let elapsed = Instant::now().duration_since(anim_epoch);
             let _ = execute!(io::stdout(), BeginSynchronizedUpdate);
-            let draw_res = terminal.draw(|f| ui::draw(f, app, images, preview.as_ref(), elapsed));
+            let mut out = ui::DrawOutput::default();
+            let draw_res = terminal.draw(|f| {
+                out = ui::draw(f, app, images, preview.as_ref(), elapsed);
+            });
+            if draw_res.is_ok() && !out.links.is_empty() {
+                let _ = ui::chat_view::write_osc8_links(&mut io::stdout(), &out.links, out.cursor);
+            }
             let _ = execute!(io::stdout(), EndSynchronizedUpdate);
             draw_res.map_err(|e| e.to_string())?;
             dirty = false;

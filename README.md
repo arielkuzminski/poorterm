@@ -6,7 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-%E2%89%A5%201.88-dea584?logo=rust&logoColor=white)](Cargo.toml)
 [![Edycja](https://img.shields.io/badge/edycja-2024-orange)](Cargo.toml)
-[![Testy](https://img.shields.io/badge/testy-354%20przechodzi-brightgreen)](#-rozwój)
+[![Testy](https://img.shields.io/badge/testy-362%20przechodzi-brightgreen)](#-rozwój)
 [![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
 [![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
 [![Wydanie](https://img.shields.io/github/v/release/arielkuzminski/poorterm?include_prereleases&label=wydanie)](https://github.com/arielkuzminski/poorterm/releases)
@@ -45,10 +45,10 @@
 
 | | |
 |---|---|
-| **~15,1 tys.** | wierszy kodu Rust |
-| **354** | testów jednostkowych |
-| **13** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
-| **12** | notatek badawczych ([research](docs/research/README.md)) |
+| **~15,6 tys.** | wierszy kodu Rust |
+| **362** | testów jednostkowych |
+| **15** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
+| **14** | notatek badawczych ([research](docs/research/README.md)) |
 | **3** | systemy: macOS, Linux, WSL2/Windows |
 | **4** | protokoły grafiki: Kitty, iTerm2, Sixel, półbloki |
 
@@ -207,7 +207,7 @@ Szczegóły: [mapa drogowa](docs/roadmap.md) i [znane problemy](docs/known-issue
 | [Architektura](docs/architecture.md) | warstwy klienta |
 | [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
 | [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo i świadome ograniczenia |
-| [ADR](docs/adr/) | zapis decyzji architektonicznych (13 sztuk) |
+| [ADR](docs/adr/) | zapis decyzji architektonicznych (15 sztuk) |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
 | [Wygląd klienta WWW](docs/ui-reference.md) | wzór interfejsu |
 | [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |

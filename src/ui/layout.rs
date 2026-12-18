@@ -23,6 +23,8 @@ const INDENT: u16 = 6;
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowSpan {
     Text { x: u16, text: String, style: Style },
+    /// Fragment klikalnego linku (wszystkie zawinięte części dzielą ten sam `url` i `id` dla OSC 8).
+    Link { x: u16, text: String, style: Style, url: String, id: String },
     Emote { x: u16, file: String, name: String },
     Block { x: u16, key: String, url: String, cols: u16, rows: u16, row_in_block: u16 },
 }
@@ -164,6 +166,7 @@ pub fn is_addressed_to(m: &Message, my_nick: &str) -> bool {
 #[derive(Clone, Debug)]
 enum Piece {
     Word(String, Style),
+    Link { url: String, style: Style, id: String },
     Space(Style),
     Emote { file: String, name: String },
     Break,
@@ -221,8 +224,15 @@ fn push_text_pieces(out: &mut Vec<Piece>, text: &str, style: Style) {
 const LINK_COLOR: Color = Color::Rgb(110, 185, 255);
 
 /// Tekst wiadomości → kawałki (z emotkami, adresami i spoilerami).
-fn message_pieces(m: &Message, emotes: &EmoteSet, opts: &LayoutOpts, base: Style) -> Vec<Piece> {
+fn message_pieces(
+    m: &Message,
+    msg_index: usize,
+    emotes: &EmoteSet,
+    opts: &LayoutOpts,
+    base: Style,
+) -> Vec<Piece> {
     let mut out = Vec::new();
+    let mut link_idx = 0usize;
     for token in tokenize(&m.text, emotes) {
         match token {
             Inline::Text { text, style } => {
@@ -239,7 +249,9 @@ fn message_pieces(m: &Message, emotes: &EmoteSet, opts: &LayoutOpts, base: Style
                     let link = style_of(spoiler_cleared(style), base)
                         .fg(LINK_COLOR)
                         .add_modifier(Modifier::UNDERLINED);
-                    out.push(Piece::Word(url, link));
+                    let id = format!("pt-{msg_index}-{link_idx}");
+                    link_idx += 1;
+                    out.push(Piece::Link { url, style: link, id });
                 }
             }
             Inline::Emote { name, file, style } => {
@@ -303,18 +315,22 @@ impl Wrap {
         self.x == self.line_start
     }
 
-    fn put_char(&mut self, c: char, style: Style) {
+    fn place_char_width(&mut self, c: char) -> Option<u16> {
         let cw = UnicodeWidthChar::width(c).unwrap_or(0) as u16;
         if cw == 0 {
-            return;
+            return None;
         }
         if self.x + cw > self.width && !self.at_line_start() {
             self.newline();
         }
-        if self.x + cw > self.width {
-            // Wąski obszar: nie zapisujemy poza szerokość.
+        // Wąski obszar: nie zapisujemy poza szerokość.
+        (self.x + cw <= self.width).then_some(cw)
+    }
+
+    fn put_char(&mut self, c: char, style: Style) {
+        let Some(cw) = self.place_char_width(c) else {
             return;
-        }
+        };
         if let Some(RowSpan::Text { x, text, style: s }) = self.cur.last_mut()
             && *s == style
             && *x + UnicodeWidthStr::width(text.as_str()) as u16 == self.x
@@ -334,6 +350,39 @@ impl Wrap {
         }
         for c in word.chars() {
             self.put_char(c, style);
+        }
+    }
+
+    fn put_link_char(&mut self, c: char, style: Style, url: &str, id: &str) {
+        let Some(cw) = self.place_char_width(c) else {
+            return;
+        };
+        if let Some(RowSpan::Link { x, text, style: s, id: cur_id, .. }) = self.cur.last_mut()
+            && *s == style
+            && cur_id == id
+            && *x + UnicodeWidthStr::width(text.as_str()) as u16 == self.x
+        {
+            text.push(c);
+            self.x += cw;
+            return;
+        }
+        self.cur.push(RowSpan::Link {
+            x: self.x,
+            text: c.to_string(),
+            style,
+            url: url.to_string(),
+            id: id.to_string(),
+        });
+        self.x += cw;
+    }
+
+    fn put_link(&mut self, url: &str, style: Style, id: &str) {
+        let w = UnicodeWidthStr::width(url) as u16;
+        if !self.at_line_start() && self.x + w > self.width {
+            self.newline();
+        }
+        for c in url.chars() {
+            self.put_link_char(c, style, url, id);
         }
     }
 
@@ -358,6 +407,7 @@ impl Wrap {
         for p in pieces {
             match p {
                 Piece::Word(w, s) => self.put_word(w, *s),
+                Piece::Link { url, style, id } => self.put_link(url, *style, id),
                 Piece::Space(s) => self.put_space(*s),
                 Piece::Emote { file, name } => self.put_emote(file, name),
                 Piece::Break => self.newline(),
@@ -578,7 +628,7 @@ pub fn layout_message(
         wrap.put_space(base);
     }
     wrap.line_start = INDENT;
-    let mut pieces = message_pieces(m, emotes, opts, base);
+    let mut pieces = message_pieces(m, msg_index, emotes, opts, base);
     if let MessageState::Failed = m.state {
         pieces.push(Piece::Space(base));
         pieces.push(Piece::Word(String::from("(nie wysłano)"), Style::default().fg(Color::Red)));
@@ -707,7 +757,7 @@ mod tests {
                 r.spans
                     .iter()
                     .map(|s| match s {
-                        RowSpan::Text { text, .. } => text.clone(),
+                        RowSpan::Text { text, .. } | RowSpan::Link { text, .. } => text.clone(),
                         RowSpan::Emote { name, .. } => format!("<{name}>"),
                         RowSpan::Block { .. } => "[blok]".into(),
                     })
@@ -719,7 +769,9 @@ mod tests {
     fn width_ok(rows: &[VisualRow], width: u16) -> bool {
         rows.iter().all(|r| {
             r.spans.iter().all(|s| match s {
-                RowSpan::Text { x, text, .. } => x + UnicodeWidthStr::width(text.as_str()) as u16 <= width,
+                RowSpan::Text { x, text, .. } | RowSpan::Link { x, text, .. } => {
+                    x + UnicodeWidthStr::width(text.as_str()) as u16 <= width
+                }
                 RowSpan::Emote { x, .. } => x + 2 <= width,
                 RowSpan::Block { x, cols, .. } => x + cols <= width,
             })
@@ -994,6 +1046,7 @@ mod tests {
         let joined = text_of(&rows).join(" ");
         assert!(!joined.contains("sekret") && !joined.contains("Kappa"), "{joined}");
         assert!(!rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Emote { .. })));
+        assert!(!rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Link { .. })));
         // Zamaskowany adres nie jest podkreślonym linkiem.
         let spans = text_spans(&rows);
         assert!(spans.iter().all(|(_, s)| !s.add_modifier.contains(Modifier::UNDERLINED)));
@@ -1001,6 +1054,11 @@ mod tests {
         let rows = layout_message(&m, 0, false, &set, &opts(80), "");
         assert!(text_of(&rows).join(" ").contains("https://x.pl/sekret"));
         assert!(rows.iter().flat_map(|r| &r.spans).any(|s| matches!(s, RowSpan::Emote { .. })));
+        assert!(
+            rows.iter()
+                .flat_map(|r| &r.spans)
+                .any(|s| matches!(s, RowSpan::Link { url, .. } if url == "https://x.pl/sekret"))
+        );
     }
 
     #[test]
@@ -1146,5 +1204,29 @@ mod tests {
         assert!(texts[1].contains("-3") && texts[1].contains("nick1:"), "{}", texts[1]);
         assert!(!texts[1].contains('›'), "parzące wiadomości nie zlewają się w kontynuację: {}", texts[1]);
         assert!(texts[2].contains(" 0 nick1:") && !texts[2].contains("+0"), "{}", texts[2]);
+    }
+
+    #[test]
+    fn wrapped_url_keeps_single_id_and_full_url() {
+        let long_url = "https://botland.com.pl/moduly-i-tagi-rfid/6765-modul-rfid-mf-rc522-1356mhz-spi-karta-i-brelok-5904422335014.html";
+        let m = base_msg(&format!("sprawdź {long_url} oraz https://example.org"));
+        let rows = layout_message(&m, 7, false, &EmoteSet::new(), &opts(50), "");
+        assert!(width_ok(&rows, 50));
+        let links: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .flat_map(|r| &r.spans)
+            .filter_map(|s| match s {
+                RowSpan::Link { text, url, id, .. } => Some((text.as_str(), url.as_str(), id.as_str())),
+                _ => None,
+            })
+            .collect();
+        let first_id = "pt-7-0";
+        let second_id = "pt-7-1";
+        let first_chunks: Vec<_> = links.iter().filter(|(_, _, id)| *id == first_id).collect();
+        assert!(first_chunks.len() >= 2, "długi URL powinien zawinąć się na >= 2 wiersze: {first_chunks:?}");
+        let joined: String = first_chunks.iter().map(|(t, _, _)| *t).collect();
+        assert_eq!(joined, long_url);
+        assert!(first_chunks.iter().all(|(_, u, _)| *u == long_url));
+        assert!(links.iter().any(|(t, u, id)| *id == second_id && *u == "https://example.org" && *t == "https://example.org"));
     }
 }
