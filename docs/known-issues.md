@@ -19,6 +19,10 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Do sprawdzenia:** czy po `-1` REST pokazuje jeden głos (zmiana zastępuje `+1`), wyświetlanie w tabeli po ponownym wejściu na kanał oraz porównanie z klientem WWW.
 - **Znane ograniczenie:** oceniona wiadomość nie zlewa się już z poprzednią tego samego autora (bilans przerywa grupowanie).
 
+### Znacznik pozycji i `←←` — wdrożone, do sprawdzenia na żywo
+- **Stan:** niebieski znacznik po prawej stronie paska stanu, gdy widok nie jest na najnowszych wiadomościach (`↑ wyżej w historii` / `↓ N nowych`, z podpowiedzią `←← na dół`), oraz gest `←←` (≤ 400 ms) wracający na dół i do pisania ([ADR-0016](adr/0016-scroll-indicator-and-jump-to-latest.md), *Accepted*). Pokryte testami jednostkowymi.
+- **Do sprawdzenia:** czy próg 400 ms jest wygodny; przytrzymanie `←` w trybie wyboru działa jak `←←` (powtarzanie klawisza) — świadomie, bo kończy się w tym samym miejscu.
+
 ### Kodowanie UTF-8 na Windowsie
 - **Stan:** program nie ustawia kodowania konsoli (brak `SetConsoleOutputCP`, `chcp`); pliki (`config.toml`, token) czytane jako UTF-8.
 - **Do uzupełnienia:** objawy (które znaki, w jakiej powłoce).

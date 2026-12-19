@@ -75,6 +75,8 @@ pub fn draw(
     };
     let scroll = app.scroll.clone();
     let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
+    // Na najnowszych = ostatni wiersz układu jest widoczny (także przy `Scroll::Anchored`).
+    let at_latest = chat_view::visible_range(&scroll, rows, chat.height).end >= rows.len();
     let mut links = ChatView { rows, scroll: &scroll, images, selected: selected.as_deref(), anim_elapsed }
         .render(chat, frame.buffer_mut());
 
@@ -82,6 +84,9 @@ pub fn draw(
         Paragraph::new(app.status_line()).style(Style::default().bg(Color::DarkGray).fg(Color::White)),
         parts[1],
     );
+    if !at_latest {
+        render_latest_chip(frame, parts[1], app.new_since_scroll);
+    }
     let mut idx = 2;
     if let Some(bar) = reply {
         frame.render_widget(Paragraph::new(bar).style(Style::default().fg(Color::Gray)), parts[idx]);
@@ -110,6 +115,38 @@ pub fn draw(
         links.retain(|l| !overlays.iter().any(|r| link_overlaps_rect(l, *r)));
     }
     DrawOutput { links, cursor: Some(cursor) }
+}
+
+/// Tło znacznika „nie jesteś na najnowszych” — stonowany niebieski, odróżnia się od szarego paska.
+const LATEST_CHIP_BG: Color = Color::Rgb(45, 85, 150);
+
+/// Tekst znacznika pozycji (ADR-0016): liczba nowych wiadomości albo informacja o przewinięciu
+/// oraz podpowiedź gestu `←←`.
+pub fn latest_chip(new_count: usize) -> String {
+    if new_count > 0 {
+        format!(" ↓ {new_count} nowych · ←← na dół ")
+    } else {
+        String::from(" ↑ wyżej w historii · ←← na dół ")
+    }
+}
+
+/// Rysuje znacznik pozycji przy prawej krawędzi paska stanu (przykrywa koniec tekstu statusu).
+/// W bardzo wąskim oknie zostaje sama podpowiedź `←←`, a gdy i ona się nie mieści — nic.
+fn render_latest_chip(frame: &mut Frame, bar: Rect, new_count: usize) {
+    let full = latest_chip(new_count);
+    let text = [full, String::from(" ←← ")]
+        .into_iter()
+        .find(|t| UnicodeWidthStr::width(t.as_str()) <= usize::from(bar.width));
+    let Some(text) = text.filter(|_| bar.height > 0) else {
+        return;
+    };
+    let width = u16::try_from(UnicodeWidthStr::width(text.as_str())).unwrap_or(bar.width);
+    let rect = Rect::new(bar.x + bar.width - width, bar.y, width, 1);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(text).style(Style::default().bg(LATEST_CHIP_BG).fg(Color::White).add_modifier(Modifier::BOLD)),
+        rect,
+    );
 }
 
 /// Okno wyboru kanału nad czatem: filtr u góry, lista z zaznaczeniem, bieżący kanał oznaczony `●`.
@@ -488,5 +525,77 @@ mod tests {
         assert!(out.links.len() >= 2, "w Mode::Hot linki również powinny być klikalne: {:?}", out.links);
         assert!(out.links.iter().all(|l| l.url == url && l.id == out.links[0].id));
         assert_eq!(out.cursor, None);
+    }
+
+    #[test]
+    fn latest_chip_shows_only_when_not_at_newest_messages() {
+        use crate::{
+            model::{Badges, Message, MessageState},
+            ui::chat_view::Scroll,
+        };
+        use chrono::Utc;
+
+        let mut ch = Channel::new("#pancernik".into());
+        for i in 0..30 {
+            ch.timeline.push(Message {
+                id: Some(format!("m{i}")),
+                label: None,
+                time: Utc::now(),
+                nick: format!("n{i}"),
+                color: None,
+                badges: Badges::default(),
+                text: format!("wiadomość {i}"),
+                reply: None,
+                attachments: vec![],
+                embeds: vec![],
+                state: MessageState::Confirmed,
+                is_notice: false,
+                spoiler_revealed: false,
+                score: None,
+                rev: 0,
+            });
+        }
+        let opts = LayoutOpts { width: 60, font: (8, 16), images: false, emotes_as_images: false };
+        let mut app = App::new(ch, opts);
+        let mut images = ImageStore::new(1024);
+        let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        let mut render = |app: &mut App| {
+            term.draw(|f| {
+                draw(f, app, &mut images, None, Duration::ZERO);
+            })
+            .unwrap();
+            buf_text(term.backend().buffer())
+        };
+
+        // Na dole: brak znacznika.
+        let text = render(&mut app);
+        assert!(!text.contains("na dół"), "{text}");
+
+        // Przewinięte w górę bez nowych wiadomości.
+        app.scroll = Scroll::Anchored { msg_id: "m3".into(), row_offset: 0 };
+        let text = render(&mut app);
+        assert!(text.contains("↑ wyżej w historii · ←← na dół"), "{text}");
+
+        // Nowe wiadomości przy przewiniętym widoku: licznik w znaczniku, nie w tekście paska.
+        app.new_since_scroll = 5;
+        let text = render(&mut app);
+        assert!(text.contains("↓ 5 nowych · ←← na dół"), "{text}");
+        assert_eq!(text.matches("nowych").count(), 1, "{text}");
+
+        // Zakotwiczenie, które i tak pokazuje ostatni wiersz, liczy się jako „na najnowszych”.
+        app.scroll = Scroll::Anchored { msg_id: "m29".into(), row_offset: 0 };
+        let text = render(&mut app);
+        assert!(!text.contains("na dół"), "{text}");
+
+        // Wąskie okno: zostaje sama podpowiedź gestu, bez paniki.
+        let mut narrow = Terminal::new(TestBackend::new(12, 6)).unwrap();
+        app.scroll = Scroll::Anchored { msg_id: "m3".into(), row_offset: 0 };
+        narrow
+            .draw(|f| {
+                draw(f, &mut app, &mut images, None, Duration::ZERO);
+            })
+            .unwrap();
+        let text = buf_text(narrow.backend().buffer());
+        assert!(text.contains("←←") && !text.contains("na dół"), "{text}");
     }
 }

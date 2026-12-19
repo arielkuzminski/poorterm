@@ -96,6 +96,7 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 | `Shift+Tab` | poprzednie dopasowanie |
 | `↑` `↓` / `Tab` na liście | wybór podpowiedzi; `Enter` wstawia, `Esc` zamyka listę |
 | `←` w pustym polu odpowiedzi | wraca do zaznaczenia tej wiadomości |
+| `←←` (dwa razy szybko) w pustym polu | wraca na najnowsze wiadomości (sekcja 7) |
 | `Ctrl+G` | okno kanałów (sekcja 5) |
 | `Ctrl+T` lub `/hot` | widok parzących wiadomości z ostatnich 24h (sekcja 9) |
 | `Esc` | anuluje przygotowywaną odpowiedź |
@@ -126,8 +127,9 @@ Wysyłanie ma ograniczenie tempa: minimum 300 ms między wiadomościami. Gdy pis
 | `Ctrl+U` `Ctrl+D` | przewija o pół strony (wygodne na laptopach i MacBookach) |
 | Kółko myszy (`mouse = true`) | przewija po 3 wiersze (domyślnie wyłączone, żeby nie blokować zaznaczania tekstu) |
 | Przewinięcie w górę na samym szczycie | ładuje starsze wiadomości z REST (wymaga tokenu) |
+| `←←` (dwa razy w ciągu 400 ms) | powrót na najnowsze wiadomości i do pisania (z trybu wyboru, z pustego pola i z pustej odpowiedzi; odpowiedź jest anulowana, tekst w polu zostaje) |
 
-Nowe wiadomości, gdy jesteś przewinięty w górę, nie przesuwają widoku — w pasku stanu rośnie licznik `↓ N nowych`.
+Gdy nie widzisz najnowszych wiadomości, po prawej stronie paska stanu świeci niebieski znacznik `↑ wyżej w historii · ←← na dół`. Nowe wiadomości przy przewiniętym widoku nie przesuwają go — znacznik zmienia się wtedy na `↓ N nowych · ←← na dół`. Znacznik znika, gdy wrócisz na dół (`←←`, `PgDn`, `Ctrl+D` albo `↓` do ostatniej wiadomości). Szybkie `←←` przy edycji tekstu w polu tylko przesuwa kursor.
 
 ## 8. Tryb wyboru wiadomości i odpowiedzi
 
@@ -144,7 +146,8 @@ Wejście: `↑` (przy pustym polu), `Alt+↑` (szczególnie na macOS, gdzie `Ctr
 | `s` | odsłania lub ponownie ukrywa spoilery w zaznaczonej wiadomości (odsłonięty spoiler jest wyświetlany kursywą) |
 | `1`–`9` | otwiera link o podanym numerze |
 | `PgUp` `PgDn` | skok o stronę |
-| `←` lub `Esc` | wychodzi z trybu wyboru (wraca do pisania) |
+| `←` lub `Esc` | wychodzi z trybu wyboru (wraca do pisania, widok zostaje w miejscu) |
+| `←←` (dwa razy szybko) | wychodzi z trybu wyboru i wraca na najnowsze wiadomości |
 
 Ograniczenia odpowiedzi:
 - Odpowiedzieć można tylko na wiadomość potwierdzoną przez serwer (`msgid`). Świeżo wysłana wiadomość może jeszcze nie mieć identyfikatora — wtedy zobaczysz „tej wiadomości nie można jeszcze przypisać do odpowiedzi”; spróbuj za chwilę.
@@ -185,7 +188,7 @@ Podgląd otwiera się przez `Enter` lub `v` na wiadomości z obrazkiem (w trybie
 
 ## 12. Pasek stanu
 
-Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pancernik (142)`), Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`), licznik `↓ N nowych` oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` (po 90 s ciszy, odpowiedź w 30 s) i wznawia połączenie. Połączenie ma limity czasu: DNS 10 s, TLS 10 s, rejestracja 30 s.
+Na dole widać: nazwę kanału z liczbą osób na czacie w nawiasie (np. `#pancernik (142)`), Twój nick, stan połączenia (`łączenie…`, `połączono`, `rozłączono (powód), ponawiam za Ns`) oraz komunikaty statusu (znikają po wpisaniu kolejnej litery). Przy prawej krawędzi, gdy widok nie jest na najnowszych wiadomościach, świeci niebieski znacznik pozycji z licznikiem nowych wiadomości i podpowiedzią `←←` (sekcja 7). W razie cichego zerwania sieci klient sam wykrywa brak odpowiedzi na `PING` (po 90 s ciszy, odpowiedź w 30 s) i wznawia połączenie. Połączenie ma limity czasu: DNS 10 s, TLS 10 s, rejestracja 30 s.
 
 ## 13. Rozwiązywanie problemów
 
