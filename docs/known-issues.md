@@ -15,7 +15,7 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Stan:** tryb `Mode::Hot` (`/hot`, `Ctrl+T`; [ADR-0012](adr/0012-hot-messages.md), *Accepted*) pokryty testami jednostkowymi, czeka na test na żywym czacie (m.in. zachowanie endpointu bez tokenu oraz strona poza zakresem).
 
 ### Plusy i minusy na wiadomościach — wdrożone, do sprawdzenia na żywo
-- **Stan:** `+`/`-` w trybie wyboru ([ADR-0013](adr/0013-message-votes.md), *Accepted*); bilans przy nicku, tylko gdy różny od zera. Test na żywo z 2026-12-16 potwierdził odpowiedzi serwera na `1`, `-1` i `0`.
+- **Stan:** `+`/`-` w trybie wyboru i w widoku parzących (`/hot`, [ADR-0013](adr/0013-message-votes.md), *Accepted*; zakres rozszerzony o parzące, zob. sekcja „Zakres” w ADR). Bilans przy nicku, tylko gdy różny od zera. W parzących bilans po głosie zmienia się od razu, bez czekania na echo serwera. Test na żywo z 2026-12-16 potwierdził odpowiedzi serwera na `1`, `-1` i `0`.
 - **Do sprawdzenia:** czy po `-1` REST pokazuje jeden głos (zmiana zastępuje `+1`), wyświetlanie w tabeli po ponownym wejściu na kanał oraz porównanie z klientem WWW.
 - **Znane ograniczenie:** oceniona wiadomość nie zlewa się już z poprzednią tego samego autora (bilans przerywa grupowanie).
 
