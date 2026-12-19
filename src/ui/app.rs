@@ -443,11 +443,24 @@ impl App {
             .find(|m| m.id.as_deref() == Some(key) || m.label.as_deref() == Some(key))
     }
 
-    /// `+`/`-` na zaznaczonej wiadomości: wysyła `.votemessage`; ta sama wartość drugi raz cofa głos.
+    /// `+`/`-` na zaznaczonej wiadomości w trybie wyboru: wysyła `.votemessage`; ta sama wartość drugi raz cofa głos.
     fn vote_selected(&mut self, msg_id: &str, value: i32) -> Vec<Action> {
-        let Some(m) = self.find_msg(msg_id) else {
+        let Some(m) = self.find_msg(msg_id).cloned() else {
             return Vec::new();
         };
+        self.vote_on(&m, value)
+    }
+
+    /// `+`/`-` na zaznaczonej wiadomości w widoku parzących (`Mode::Hot`).
+    fn vote_hot_selected(&mut self, value: i32) -> Vec<Action> {
+        let Some(m) = self.hot.as_ref().and_then(|hot| hot.selected_message()).cloned() else {
+            return Vec::new();
+        };
+        self.vote_on(&m, value)
+    }
+
+    /// Wspólna ścieżka głosowania: walidacja, optymistyczny bilans i `.votemessage`.
+    fn vote_on(&mut self, m: &Message, value: i32) -> Vec<Action> {
         let Some(id) = m.id.clone() else {
             self.status = String::from("ta wiadomość nie ma jeszcze numeru z serwera, poczekaj chwilę");
             return Vec::new();
@@ -456,8 +469,14 @@ impl App {
             self.status = String::from("nie oceniasz własnych wiadomości");
             return Vec::new();
         }
-        let desired = if self.channel.own_vote(&id) == value { 0 } else { value };
+        let prev = self.channel.own_vote(&id);
+        let desired = if prev == value { 0 } else { value };
         self.channel.begin_vote(&id, desired, Instant::now());
+        // Widok parzących ma własną oś czasu z bilansem z REST; korygujemy go o zmianę własnego głosu.
+        if let Some(hm) = self.hot.as_mut().and_then(|hot| hot.timeline.get_mut(&id)) {
+            hm.score = Some(hm.score.unwrap_or(0) + (desired - prev));
+            hm.touch();
+        }
         self.status = match desired {
             1 => String::from("+1 wysłane"),
             -1 => String::from("-1 wysłane"),
@@ -872,7 +891,7 @@ impl App {
         }
     }
 
-    /// Klawisze widoku parzących 24h: `↑`/`↓` wybór, `←`/`→` (`b`/`n`) strony, `Enter`/`v` podgląd, `Esc`/`q` wyjście.
+    /// Klawisze widoku parzących 24h: `↑`/`↓` wybór, `←`/`→` (`b`/`n`) strony, `Enter`/`v` podgląd, `+`/`-` ocena, `Esc`/`q` wyjście.
     fn hot_key(&mut self, key: KeyEvent) -> Vec<Action> {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !alt;
@@ -945,6 +964,9 @@ impl App {
                     return hot.request_page(target);
                 }
             }
+            // `=` to ten sam klawisz bez Shift, co w trybie wyboru.
+            KeyCode::Char('+' | '=') => return self.vote_hot_selected(1),
+            KeyCode::Char('-') => return self.vote_hot_selected(-1),
             KeyCode::Char('s') => {
                 if let Some(hot) = self.hot.as_mut()
                     && let Some(id) = hot.selected.clone()
@@ -1715,6 +1737,27 @@ mod tests {
                 item(&format!("h{page}-2"), "druga", 10, false),
             ],
         }
+    }
+
+    #[test]
+    fn plus_and_minus_vote_in_hot_view() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[]);
+        app.open_hot(1);
+        assert!(app.apply_hot_page("#pancernik", 1, Ok(hot_sample_page(1, 1))));
+        // h1-1 ma bilans 22 z REST; `+` wysyła 1 i podnosi bilans do 23.
+        let actions = app.on_key(key(KeyCode::Char('+')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage 1 h1-1".into())]);
+        assert_eq!(app.hot.as_ref().unwrap().timeline.get("h1-1").unwrap().score, Some(23));
+        // Ponowny `+` cofa głos: bilans wraca do 22.
+        let actions = app.on_key(key(KeyCode::Char('+')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage 0 h1-1".into())]);
+        assert_eq!(app.hot.as_ref().unwrap().timeline.get("h1-1").unwrap().score, Some(22));
+        // `-` daje -1 i obniża bilans do 21.
+        let actions = app.on_key(key(KeyCode::Char('-')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("PRIVMSG #pancernik :.votemessage -1 h1-1".into())]);
+        assert_eq!(app.hot.as_ref().unwrap().timeline.get("h1-1").unwrap().score, Some(21));
+        assert_eq!(app.mode, Mode::Hot);
     }
 
     #[test]

@@ -157,7 +157,7 @@ Pliki programu:
 
 **Parzące 24h** (`/hot`, `/hot <strona>` albo `Ctrl+T`)
 
-- `↑`/`↓` (`k`/`j`) wybór wiadomości · `←`/`→` (`b`/`n`, `[`/`]`) poprzednia / następna strona · `g` odśwież · `Enter`/`v` podgląd obrazka lub link · `o` (`1`–`9`) link w przeglądarce · `p` odtwarzacz · `s` spoiler · `Esc`/`q` powrót do czatu.
+- `↑`/`↓` (`k`/`j`) wybór wiadomości · `←`/`→` (`b`/`n`, `[`/`]`) poprzednia / następna strona · `g` odśwież · `Enter`/`v` podgląd obrazka lub link · `+`/`-` oceń wiadomość · `o` (`1`–`9`) link w przeglądarce · `p` odtwarzacz · `s` spoiler · `Esc`/`q` powrót do czatu.
 
 **Tryb wyboru wiadomości** (`↑` przy pustym polu, `Alt+↑` lub `Ctrl+↑`)
 

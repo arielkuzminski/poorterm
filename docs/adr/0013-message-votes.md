@@ -66,3 +66,8 @@ Cel: wiadomość użytkownika FxK z historii REST (`msgid` = UUID z REST). Skryp
 - Ułatwia: ocenianie wiadomości z terminala, zgodność z WWW.
 - Utrudnia: stan per użytkownik trzeba trzymać w pamięci dla każdej wiadomości w buforze (limit pamięci, ADR-0009); odmowy serwera wymagają timeoutu UI.
 - Trzeba: rozszerzyć parser o znacznik `poorchat.net/vote` i zdarzenie `VOTEMESSAGE`, pole `votes` w historii REST, obsługę klawiszy w trybie wyboru i pozycję wyniku w `layout`. Po akceptacji dopisać do `docs/tutorial.md` i tabeli klawiszy w `README.md`.
+
+## Zakres: widok parzących (`/hot`)
+- **Data:** 2026-12-16. **Powód:** `+`/`-` nie działały w widoku parzących, bo `hot_key` ich nie obsługiwał (zgłoszenie użytkownika). Widok parzących nie ma trybu wyboru, więc klawisze działają tam bezpośrednio, na zaznaczonej wiadomości.
+- Obowiązuje ta sama semantyka: `+` i `=` wysyłają `1`, `-` wysyła `-1`, ponowne naciśnięcie cofa głos (`0`).
+- Bilans w widoku parzących (`HotView::timeline`) koryguje się od razu o zmianę własnego głosu. Echo serwera aktualizuje tylko oś czasu kanału, więc przy kolejnym wejściu do `/hot` bilans pochodzi z REST.

@@ -262,7 +262,7 @@ fn render_hot(frame: &mut Frame, app: &mut App, images: &mut ImageStore, anim_el
     if let Some((text, color)) = empty_note {
         frame.render_widget(Paragraph::new(text).style(Style::default().fg(color)), body);
     }
-    let hints = "↑/↓ wybór · ←/→ strona · Enter podgląd · o link · p wideo · s spoiler · g odśwież · Esc zamknij";
+    let hints = "↑/↓ wybór · ←/→ strona · Enter podgląd · +/- ocena · o link · p wideo · s spoiler · g odśwież · Esc zamknij";
     let footer = if let Some(err) = error {
         format!(" błąd: {err} · g odśwież · Esc zamknij")
     } else if !app.status.is_empty() {
