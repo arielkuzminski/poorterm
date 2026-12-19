@@ -21,6 +21,7 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | 12 | [Parzące wiadomości (24h)](12-hot-messages.md) | zakończony | M5 | 0012 (Accepted) |
 | 13 | [Grafika i emotki w Konsole (Fedora)](13-konsole-graphics.md) | zakończony | M2 | 0003, 0014 (Accepted) |
 | 14 | [Klikalne wielowierszowe linki (OSC 8)](14-osc8-hyperlinks.md) | zakończony | M4 | 0015 (Accepted) |
+| 15 | [Wskaźnik pozycji i powrót na najnowsze (`←←`)](15-scroll-position-and-jump-to-latest.md) | zakończony | M1 | 0016 (Accepted) |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |

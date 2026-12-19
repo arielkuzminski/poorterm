@@ -1,6 +1,9 @@
 //! Stan aplikacji i obsługa klawiszy: tryb zwykły, wybór wiadomości i podgląd.
 
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -18,6 +21,9 @@ use crate::{
 
 /// Okno czasowe parzących wiadomości (w godzinach).
 pub const HOT_RANGE_HOURS: u32 = 24;
+
+/// Maksymalny odstęp między dwoma `←`, żeby zadziałały jak `←←` (powrót na najnowsze, ADR-0016).
+pub const DOUBLE_LEFT_WINDOW: Duration = Duration::from_millis(400);
 
 /// Stan widoku parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`).
 pub struct HotView {
@@ -128,6 +134,8 @@ pub struct App {
     pub picker_key: char,
     /// Bieżący stan widoku parzących wiadomości (gdy był otwierany na aktualnym kanale).
     pub hot: Option<HotView>,
+    /// Chwila ostatniego `←`, które uzbroiło gest `←←` (ADR-0016).
+    last_left: Option<Instant>,
 }
 
 /// Argument komendy `/hot` (`None`, gdy wiersz nie jest `/hot`). Zwraca numer strony (domyślnie 1).
@@ -227,6 +235,7 @@ impl App {
             choices: Vec::new(),
             picker_key: crate::config::DEFAULT_PICKER_KEY,
             hot: None,
+            last_left: None,
         }
     }
 
@@ -546,6 +555,10 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT) {
             return vec![Action::Quit];
         }
+        if self.double_left(&key, now) {
+            self.jump_to_latest();
+            return Vec::new();
+        }
         match self.mode.clone() {
             Mode::Normal => self.normal_key(key, now),
             Mode::Select { msg_id } => self.select_key(key, &msg_id),
@@ -610,6 +623,37 @@ impl App {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Rozpoznaje `←←` w czacie: drugie zwykłe `←` w ciągu `DOUBLE_LEFT_WINDOW` od pierwszego.
+    /// Gest uzbraja tylko `←`, które nie przesuwa kursora (tryb wyboru albo puste pole),
+    /// więc szybkie `←←` przy edycji tekstu dalej przesuwa kursor. Inny klawisz rozbraja gest.
+    fn double_left(&mut self, key: &KeyEvent, now: Instant) -> bool {
+        let plain_left = key.code == KeyCode::Left
+            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+        let in_chat = matches!(self.mode, Mode::Normal | Mode::Select { .. });
+        if !plain_left || !in_chat {
+            self.last_left = None;
+            return false;
+        }
+        if let Some(prev) = self.last_left.take()
+            && now.saturating_duration_since(prev) <= DOUBLE_LEFT_WINDOW
+        {
+            return true;
+        }
+        if matches!(self.mode, Mode::Select { .. }) || self.editor.is_empty() {
+            self.last_left = Some(now);
+        }
+        false
+    }
+
+    /// Powrót na najnowsze wiadomości i do pisania (`←←`): bez odpowiedzi i zaznaczenia; tekst w polu zostaje.
+    pub fn jump_to_latest(&mut self) {
+        self.mode = Mode::Normal;
+        self.reply_to = None;
+        self.completer.reset();
+        self.scroll = Scroll::Bottom;
+        self.new_since_scroll = 0;
     }
 
     /// Anuluje odpowiedź i wraca do zaznaczenia wiadomości, na którą odpowiadano.
@@ -1021,7 +1065,8 @@ impl App {
         Vec::new()
     }
 
-    /// Pasek stanu: kanał (z liczbą osób), nick, połączenie, nowe wiadomości, status.
+    /// Pasek stanu: kanał (z liczbą osób), nick, połączenie, status.
+    /// Licznik nowych wiadomości pokazuje znacznik pozycji (`ui::latest_chip`, ADR-0016).
     pub fn status_line(&self) -> String {
         let chan = if self.channel.users.is_empty() {
             self.channel.name.clone()
@@ -1033,9 +1078,6 @@ impl App {
             parts.push(self.channel.my_nick.clone());
         }
         parts.push(self.connection.clone());
-        if self.new_since_scroll > 0 {
-            parts.push(format!("↓ {} nowych", self.new_since_scroll));
-        }
         if !self.status.is_empty() {
             parts.push(self.status.clone());
         }
@@ -1388,6 +1430,109 @@ mod tests {
         app.apply(&ServerEvent::Quit { nick: "jan".into() }, t0);
         assert!(app.status_line().starts_with("#pancernik (1) · "));
     }
+
+    /// 10 wiadomości, okno na 3 wiersze, zaznaczona `m1` (widok zakotwiczony daleko od dołu).
+    fn app_selecting_old_message(t0: Instant) -> App {
+        let lines: Vec<String> = (0..10).map(|i| format!("@msgid=m{i} :n!u@h PRIVMSG #pancernik :t{i}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut app = app_with(&refs);
+        app.on_key(key(KeyCode::Up), t0, 3);
+        for _ in 0..8 {
+            app.on_key(key(KeyCode::Char('k')), t0, 3);
+        }
+        assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }));
+        app
+    }
+
+    #[test]
+    fn double_left_from_select_jumps_to_latest_and_typing() {
+        let t0 = Instant::now();
+        let mut app = app_selecting_old_message(t0);
+        app.new_since_scroll = 4;
+        // Pierwsze `←` tylko wychodzi z trybu wyboru — widok zostaje wyżej.
+        app.on_key(key(KeyCode::Left), t0, 3);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }));
+        // Drugie `←` w oknie czasu: na dół, licznik nowych wyzerowany, tryb pisania.
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(150), 3);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.scroll, Scroll::Bottom);
+        assert_eq!(app.new_since_scroll, 0);
+        assert_eq!(app.reply_to, None);
+    }
+
+    #[test]
+    fn double_left_from_reply_cancels_reply_and_jumps_to_latest() {
+        let t0 = Instant::now();
+        let mut app = app_selecting_old_message(t0);
+        app.on_key(key(KeyCode::Right), t0, 3);
+        assert_eq!(app.reply_to.as_deref(), Some("m1"));
+        // `←` w pustym polu odpowiedzi wraca do zaznaczenia, kolejne `←` robi reset.
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(1000), 3);
+        assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(1200), 3);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.reply_to, None);
+        assert_eq!(app.scroll, Scroll::Bottom);
+    }
+
+    #[test]
+    fn slow_or_interrupted_left_does_not_jump() {
+        let t0 = Instant::now();
+        let mut app = app_selecting_old_message(t0);
+        app.on_key(key(KeyCode::Left), t0, 3);
+        // Za wolno: drugie `←` jest zwykłym naciśnięciem (puste pole — tylko uzbraja gest od nowa).
+        app.on_key(key(KeyCode::Left), t0 + DOUBLE_LEFT_WINDOW + Duration::from_millis(1), 3);
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }));
+
+        // Inny klawisz między dwoma `←` rozbraja gest.
+        let mut app = app_selecting_old_message(t0);
+        app.on_key(key(KeyCode::Left), t0, 3);
+        assert_eq!(app.mode, Mode::Normal);
+        app.on_key(key(KeyCode::Down), t0 + Duration::from_millis(10), 3);
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(20), 3);
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }), "przerwany gest nie przewija");
+    }
+
+    #[test]
+    fn double_left_while_editing_text_only_moves_cursor() {
+        let t0 = Instant::now();
+        let mut app = app_selecting_old_message(t0);
+        app.on_key(key(KeyCode::Esc), t0, 3);
+        typing(&mut app, "abc", t0);
+        let before = app.editor.cursor_col();
+        app.on_key(key(KeyCode::Left), t0, 3);
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(50), 3);
+        assert_eq!(app.editor.cursor_col(), before - 2);
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }), "edycja tekstu nie przewija widoku");
+
+        // Z tekstem w polu: `Alt+↑` do wyboru i w górę historii, `←←` wraca na dół, a tekst zostaje.
+        app.on_key(key_mod(KeyCode::Up, KeyModifiers::ALT), t0, 3);
+        for _ in 0..8 {
+            app.on_key(key(KeyCode::Char('k')), t0, 3);
+        }
+        assert_eq!(app.mode, Mode::Select { msg_id: "m1".into() });
+        assert!(matches!(app.scroll, Scroll::Anchored { .. }));
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(100), 3);
+        app.on_key(key(KeyCode::Left), t0 + Duration::from_millis(200), 3);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.scroll, Scroll::Bottom);
+        assert_eq!(app.editor.text(), "abc");
+    }
+
+    #[test]
+    fn status_line_no_longer_carries_new_message_counter() {
+        let mut app = app_with(&[]);
+        app.new_since_scroll = 3;
+        assert!(!app.status_line().contains("nowych"), "{}", app.status_line());
+        assert_eq!(latest_chip_text(3), " ↓ 3 nowych · ←← na dół ");
+    }
+
+    fn latest_chip_text(n: usize) -> String {
+        crate::ui::latest_chip(n)
+    }
+
     fn key_mod(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new_with_kind_and_state(code, modifiers, KeyEventKind::Press, KeyEventState::NONE)
     }
