@@ -18,9 +18,25 @@ use ratatui::{
 };
 
 use app::{App, Mode};
-use chat_view::ChatView;
+use chat_view::{ChatView, Osc8Link};
+use unicode_width::UnicodeWidthStr;
 
 use crate::media::{AnimatedProtocol, ImageStore};
+
+/// Dodatkowe dane klatki (poza buforem `ratatui`): klikalne linki OSC 8 i pozycja kursora.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DrawOutput {
+    pub links: Vec<Osc8Link>,
+    pub cursor: Option<(u16, u16)>,
+}
+
+fn link_overlaps_rect(link: &Osc8Link, rect: Rect) -> bool {
+    let w = u16::try_from(UnicodeWidthStr::width(link.text.as_str())).unwrap_or(u16::MAX);
+    link.y >= rect.y
+        && link.y < rect.y + rect.height
+        && link.x < rect.x + rect.width
+        && link.x.saturating_add(w) > rect.x
+}
 
 /// Rysuje cały ekran. Ustawia też szerokość i wysokość widoku dla logiki przewijania.
 pub fn draw(
@@ -29,17 +45,17 @@ pub fn draw(
     images: &mut ImageStore,
     preview: Option<&AnimatedProtocol>,
     anim_elapsed: Duration,
-) {
+) -> DrawOutput {
     let area = frame.area();
     if let Mode::Preview { key, error, .. } = app.mode.clone() {
         let title = format!("podgląd · {key}");
         let proto = preview.map(|p| p.frame_at(anim_elapsed));
         preview::render_preview(area, frame.buffer_mut(), proto, &title, error.as_deref());
-        return;
+        return DrawOutput::default();
     }
     if matches!(app.mode, Mode::Hot) {
-        render_hot(frame, app, images, anim_elapsed);
-        return;
+        let links = render_hot(frame, app, images, anim_elapsed);
+        return DrawOutput { links, cursor: None };
     }
 
     let reply = app.reply_bar();
@@ -59,7 +75,7 @@ pub fn draw(
     };
     let scroll = app.scroll.clone();
     let rows = app.layout.rows(&app.channel.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
-    ChatView { rows, scroll: &scroll, images, selected: selected.as_deref(), anim_elapsed }
+    let mut links = ChatView { rows, scroll: &scroll, images, selected: selected.as_deref(), anim_elapsed }
         .render(chat, frame.buffer_mut());
 
     frame.render_widget(
@@ -75,24 +91,41 @@ pub fn draw(
     let avail = input.width.saturating_sub(2);
     let (visible, cursor_rel) = app.editor.visible_slice(avail);
     frame.render_widget(Paragraph::new(format!("› {visible}")), input);
-    let cursor_x = input.x + 2 + cursor_rel;
-    frame.set_cursor_position((cursor_x.min(input.x + input.width.saturating_sub(1)), input.y));
-    if let Some((matches, idx)) = app.completer.popup() {
-        render_completion_popup(frame, input, matches, idx);
+    let cursor_x = (input.x + 2 + cursor_rel).min(input.x + input.width.saturating_sub(1));
+    let cursor = (cursor_x, input.y);
+    frame.set_cursor_position(cursor);
+    let mut overlays = Vec::new();
+    if let Some((matches, idx)) = app.completer.popup()
+        && let Some(rect) = render_completion_popup(frame, input, matches, idx)
+    {
+        overlays.push(rect);
     }
     if let Mode::Channels { filter, idx } = app.mode.clone() {
         let options = app.channel_options(&filter);
-        render_channel_picker(frame, chat, &filter, &options, idx, &app.channel.name);
+        if let Some(rect) = render_channel_picker(frame, chat, &filter, &options, idx, &app.channel.name) {
+            overlays.push(rect);
+        }
     }
+    if !overlays.is_empty() {
+        links.retain(|l| !overlays.iter().any(|r| link_overlaps_rect(l, *r)));
+    }
+    DrawOutput { links, cursor: Some(cursor) }
 }
 
 /// Okno wyboru kanału nad czatem: filtr u góry, lista z zaznaczeniem, bieżący kanał oznaczony `●`.
-fn render_channel_picker(frame: &mut Frame, area: Rect, filter: &str, options: &[String], idx: usize, current: &str) {
+fn render_channel_picker(
+    frame: &mut Frame,
+    area: Rect,
+    filter: &str,
+    options: &[String],
+    idx: usize,
+    current: &str,
+) -> Option<Rect> {
     let width = area.width.min(48);
     let rows = options.len().clamp(1, POPUP_MAX_ROWS);
     let height = area.height.min(u16::try_from(rows).unwrap_or(1) + 3);
     if width < 4 || height < 4 {
-        return;
+        return None;
     }
     let rect = Rect::new(area.x + (area.width - width) / 2, area.y + 1.min(area.height - height), width, height);
     let block = Block::bordered().title(" Kanały · Enter przejdź · Esc zamknij ");
@@ -125,17 +158,18 @@ fn render_channel_picker(frame: &mut Frame, area: Rect, filter: &str, options: &
             .collect()
     };
     frame.render_widget(Paragraph::new(lines), list);
+    Some(rect)
 }
 
 /// Maksymalna liczba pozycji widocznych naraz na liście podpowiedzi.
 const POPUP_MAX_ROWS: usize = 10;
 
 /// Lista podpowiedzi nad polem wpisywania; zaznaczony kandydat jest odwrócony, a długa lista przewijana.
-fn render_completion_popup(frame: &mut Frame, input: Rect, matches: &[String], idx: usize) {
+fn render_completion_popup(frame: &mut Frame, input: Rect, matches: &[String], idx: usize) -> Option<Rect> {
     let rows = matches.len().min(POPUP_MAX_ROWS);
     let height = u16::try_from(rows).unwrap_or(u16::MAX).min(input.y);
     if height == 0 {
-        return;
+        return None;
     }
     let widest = matches.iter().map(|m| m.chars().count()).max().unwrap_or(0);
     let width = u16::try_from(widest + 4).unwrap_or(u16::MAX).min(input.width);
@@ -157,16 +191,18 @@ fn render_completion_popup(frame: &mut Frame, input: Rect, matches: &[String], i
         .collect();
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines), area);
+    Some(area)
 }
 
 /// Pełnoekranowy widok parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`).
-fn render_hot(frame: &mut Frame, app: &mut App, images: &mut ImageStore, anim_elapsed: Duration) {
+fn render_hot(frame: &mut Frame, app: &mut App, images: &mut ImageStore, anim_elapsed: Duration) -> Vec<Osc8Link> {
     let parts = Layout::vertical([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1)])
         .split(frame.area());
     let body = parts[1];
     app.opts.width = body.width;
     app.view_height = body.height;
 
+    let mut links = Vec::new();
     let (header, error, empty_note) = if let Some(hot) = app.hot.as_mut() {
         let mut hdr = if hot.total > 0 {
             format!(
@@ -201,7 +237,7 @@ fn render_hot(frame: &mut Frame, app: &mut App, images: &mut ImageStore, anim_el
             let scroll = hot.scroll.clone();
             let selected = hot.selected.clone();
             let rows = hot.layout.rows(&hot.timeline, &app.channel.emotes, &app.opts, &app.channel.my_nick);
-            ChatView { rows, scroll: &scroll, images, selected: selected.as_deref(), anim_elapsed }
+            links = ChatView { rows, scroll: &scroll, images, selected: selected.as_deref(), anim_elapsed }
                 .render(body, frame.buffer_mut());
             None
         };
@@ -238,6 +274,7 @@ fn render_hot(frame: &mut Frame, app: &mut App, images: &mut ImageStore, anim_el
         Paragraph::new(footer).style(Style::default().bg(Color::DarkGray).fg(Color::White)),
         parts[2],
     );
+    links
 }
 
 #[cfg(test)]
@@ -300,7 +337,10 @@ mod tests {
         }
 
         let mut term = Terminal::new(TestBackend::new(80, 10)).unwrap();
-        term.draw(|f| draw(f, &mut app, &mut images, None, Duration::ZERO)).unwrap();
+        term.draw(|f| {
+            draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
         let text = buf_text(term.backend().buffer());
         assert!(text.contains("Parzące 24h · #pancernik · strona 1/3 (55)"), "{text}");
         assert!(text.contains("+22") && text.contains("nick1: testowa parząca"), "{text}");
@@ -308,7 +348,10 @@ mod tests {
 
         // Małe okno 20x2 (0 wierszy na body) nie może panikować.
         let mut tiny = Terminal::new(TestBackend::new(20, 2)).unwrap();
-        tiny.draw(|f| draw(f, &mut app, &mut images, None, Duration::ZERO)).unwrap();
+        tiny.draw(|f| {
+            draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
 
         // Strona poza zakresem przy niezerowej liczbie wyników pokazuje podpowiedź powrotu.
         app.open_hot(999);
@@ -317,9 +360,133 @@ mod tests {
             999,
             Ok(HotPage { page: 999, last_page: 32, total: 783, items: Vec::new() }),
         );
-        term.draw(|f| draw(f, &mut app, &mut images, None, Duration::ZERO)).unwrap();
+        term.draw(|f| {
+            draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
         let oob = buf_text(term.backend().buffer());
         assert!(oob.contains("strona 999/32 (783)"), "{oob}");
         assert!(oob.contains("strona poza zakresem (ostatnia: 32"), "{oob}");
+    }
+
+    #[test]
+    fn draw_collects_wrapped_osc8_links_and_drops_popup_overlaps() {
+        use crate::model::{Badges, Message, MessageState};
+        use chrono::Utc;
+
+        let url = "https://botland.com.pl/moduly-i-tagi-rfid/6765-modul-rfid-mf-rc522-1356mhz-spi-karta-i-brelok-5904422335014.html";
+        let mut ch = Channel::new("#pancernik".into());
+        for i in 0..4 {
+            ch.timeline.push(Message {
+                id: Some(format!("pre{i}")),
+                label: None,
+                time: Utc::now(),
+                nick: "a".into(),
+                color: None,
+                badges: Badges::default(),
+                text: "x".into(),
+                reply: None,
+                attachments: vec![],
+                embeds: vec![],
+                state: MessageState::Confirmed,
+                is_notice: false,
+                spoiler_revealed: false,
+                score: None,
+                rev: 0,
+            });
+        }
+        ch.timeline.push(Message {
+            id: Some("m1".into()),
+            label: None,
+            time: Utc::now(),
+            nick: "nick1".into(),
+            color: None,
+            badges: Badges::default(),
+            text: url.into(),
+            reply: None,
+            attachments: vec![],
+            embeds: vec![],
+            state: MessageState::Confirmed,
+            is_notice: false,
+            spoiler_revealed: false,
+            score: None,
+            rev: 0,
+        });
+        let opts = LayoutOpts { width: 55, font: (8, 16), images: false, emotes_as_images: false };
+        let mut app = App::new(ch, opts);
+        let mut images = ImageStore::new(1024);
+
+        let mut term = Terminal::new(TestBackend::new(55, 10)).unwrap();
+        let mut out = DrawOutput::default();
+        term.draw(|f| {
+            out = draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
+        assert!(out.links.len() >= 2, "oczekiwano zawiniętych segmentów OSC 8: {:?}", out.links);
+        assert!(out.links.iter().all(|l| l.url == url && l.id == out.links[0].id));
+        assert!(out.cursor.is_some());
+
+        // Okno kanałów zasłaniające czat nie może zostawić linków pod sobą.
+        app.choices = vec!["#a".into(), "#b".into(), "#c".into(), "#d".into()];
+        app.mode = Mode::Channels { filter: String::new(), idx: 0 };
+        term.draw(|f| {
+            out = draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
+        assert!(out.links.is_empty(), "linki przykryte popupem kanałów nie powinny być nadpisywane: {:?}", out.links);
+
+        // Popup podpowiedzi Tab zasłaniający lewy dolny róg czatu też wycina zasłonięte segmenty.
+        app.mode = Mode::Normal;
+        app.editor.insert_str("ni");
+        app.completer.complete(&mut app.editor, &["nick1", "nick2"], true);
+        assert!(app.completer.popup().is_some());
+        term.draw(|f| {
+            out = draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
+        assert!(
+            out.links.len() == 2 && out.links.iter().all(|l| l.y < 7),
+            "segment przykryty popupem Tab (y=7) powinien zostać odfiltrowany: {:?}",
+            out.links
+        );
+        app.completer.reset();
+        app.editor.take();
+
+        // Widok parzących również zwraca linki OSC 8.
+        app.open_hot(1);
+        app.apply_hot_page(
+            "#pancernik",
+            1,
+            Ok(HotPage {
+                page: 1,
+                last_page: 1,
+                total: 1,
+                items: vec![HistoryItem {
+                    id: "h1".into(),
+                    is_notice: false,
+                    text: url.into(),
+                    nick: Some("nick1".into()),
+                    user_id: Some(1),
+                    color: None,
+                    user_status: String::new(),
+                    created_at: Utc::now(),
+                    reply_to: None,
+                    reply: None,
+                    subscription: None,
+                    gifter: None,
+                    attachments: vec![],
+                    embeds: vec![],
+                    score: Some(10),
+                    votes: vec![],
+                }],
+            }),
+        );
+        term.draw(|f| {
+            out = draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
+        assert!(out.links.len() >= 2, "w Mode::Hot linki również powinny być klikalne: {:?}", out.links);
+        assert!(out.links.iter().all(|l| l.url == url && l.id == out.links[0].id));
+        assert_eq!(out.cursor, None);
     }
 }

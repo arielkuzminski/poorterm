@@ -1,14 +1,20 @@
 //! Widok listy wiadomości: przewijanie z kotwicą, rysowanie wierszy i brakujących obrazków.
 
-use std::{collections::HashSet, ops::Range, time::Duration};
+use std::{collections::HashSet, io::{self, Write}, ops::Range, time::Duration};
 
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    queue,
+    style::{Attribute, Color as CColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     widgets::Widget,
 };
 use ratatui_image::Image;
+use unicode_width::UnicodeWidthChar;
 
 use super::layout::{RowSpan, VisualRow};
 use crate::{api::emote_url_for_height, media::ImageStore};
@@ -164,6 +170,142 @@ pub fn next_anim_delay(
     min_delay
 }
 
+/// Widoczny fragment klikalnego linku na ekranie do zapisania jako hiperłącze OSC 8.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Osc8Link {
+    pub x: u16,
+    pub y: u16,
+    pub text: String,
+    pub style: Style,
+    pub url: String,
+    pub id: String,
+}
+
+/// Maksymalna długość zakodowanego URL-a w parametrze OSC 8 (ochrona bufora terminala).
+pub const MAX_OSC8_URL_BYTES: usize = 2048;
+
+/// Waliduje i koduje URL do postaci bezpiecznego ASCII URI dla sekwencji OSC 8
+/// (`validate_url` odrzuca schemat inny niż `http(s)://`, spacje oraz znaki sterujące C0/DEL/C1;
+/// bajty spoza ASCII `>= 0x7F` są kodowane procentowo do `%XX`, z limitem długości).
+pub fn encode_osc8_url(url: &str) -> Option<String> {
+    let valid = crate::opener::validate_url(url)?;
+    let mut out = String::with_capacity(valid.len());
+    for b in valid.as_bytes() {
+        // `validate_url` wykluczył już `<= 0x20` oraz znaki sterujące (w tym DEL i C1).
+        if *b >= 0x7F {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(*b as char);
+        }
+        if out.len() > MAX_OSC8_URL_BYTES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn valid_osc8_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn clip_to_cols(text: &str, max_cols: usize) -> String {
+    let mut out = String::new();
+    let mut w = 0usize;
+    for c in text.chars() {
+        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+        if w + cw > max_cols {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out
+}
+
+fn to_crossterm_color(c: Color) -> CColor {
+    match c {
+        Color::Reset => CColor::Reset,
+        Color::Black => CColor::Black,
+        Color::Red => CColor::DarkRed,
+        Color::Green => CColor::DarkGreen,
+        Color::Yellow => CColor::DarkYellow,
+        Color::Blue => CColor::DarkBlue,
+        Color::Magenta => CColor::DarkMagenta,
+        Color::Cyan => CColor::DarkCyan,
+        Color::Gray => CColor::Grey,
+        Color::DarkGray => CColor::DarkGrey,
+        Color::LightRed => CColor::Red,
+        Color::LightGreen => CColor::Green,
+        Color::LightYellow => CColor::Yellow,
+        Color::LightBlue => CColor::Blue,
+        Color::LightMagenta => CColor::Magenta,
+        Color::LightCyan => CColor::Cyan,
+        Color::White => CColor::White,
+        Color::Rgb(r, g, b) => CColor::Rgb { r, g, b },
+        Color::Indexed(n) => CColor::AnsiValue(n),
+    }
+}
+
+fn queue_style(out: &mut impl Write, style: Style) -> io::Result<()> {
+    if let Some(fg) = style.fg.map(to_crossterm_color) {
+        queue!(out, SetForegroundColor(fg))?;
+    }
+    if let Some(bg) = style.bg.map(to_crossterm_color) {
+        queue!(out, SetBackgroundColor(bg))?;
+    }
+    let m = style.add_modifier;
+    for (flag, attr) in [
+        (Modifier::BOLD, Attribute::Bold),
+        (Modifier::DIM, Attribute::Dim),
+        (Modifier::ITALIC, Attribute::Italic),
+        (Modifier::UNDERLINED, Attribute::Underlined),
+        (Modifier::CROSSED_OUT, Attribute::CrossedOut),
+        (Modifier::REVERSED, Attribute::Reverse),
+    ] {
+        if m.contains(flag) {
+            queue!(out, SetAttribute(attr))?;
+        }
+    }
+    Ok(())
+}
+
+/// Nadpisuje widoczne fragmenty linków sekwencjami OSC 8 (`ESC ] 8 ; id=… ; URL ESC \`).
+/// Wszystkie zawinięte części tego samego URL-a dostają ten sam `id`, dzięki czemu terminal
+/// (np. Konsole) podświetla i otwiera cały adres mimo zawinięcia wierszy.
+pub fn write_osc8_links(
+    out: &mut impl Write,
+    links: &[Osc8Link],
+    cursor: Option<(u16, u16)>,
+) -> io::Result<()> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    if cursor.is_some() {
+        queue!(out, Hide)?;
+    }
+    for link in links {
+        if !valid_osc8_id(&link.id)
+            || link.text.is_empty()
+            || link.text.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let Some(encoded) = encode_osc8_url(&link.url) else {
+            continue;
+        };
+        queue!(out, MoveTo(link.x, link.y), SetAttribute(Attribute::Reset))?;
+        queue_style(out, link.style)?;
+        write!(out, "\x1b]8;id={};{}\x1b\\{}\x1b]8;;\x1b\\", link.id, encoded, link.text)?;
+        queue!(out, SetAttribute(Attribute::Reset))?;
+    }
+    if let Some((cx, cy)) = cursor {
+        queue!(out, MoveTo(cx, cy), Show)?;
+    }
+    out.flush()
+}
+
 pub struct ChatView<'a> {
     pub rows: &'a [VisualRow],
     pub scroll: &'a Scroll,
@@ -183,7 +325,8 @@ pub const SELECTED_BG: Color = Color::Rgb(55, 60, 75);
 pub const ROW_FG: Color = Color::Rgb(225, 225, 225);
 
 impl ChatView<'_> {
-    pub fn render(mut self, area: Rect, buf: &mut Buffer) {
+    pub fn render(mut self, area: Rect, buf: &mut Buffer) -> Vec<Osc8Link> {
+        let mut links = Vec::new();
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             buf.set_stringn(
                 area.x,
@@ -192,7 +335,7 @@ impl ChatView<'_> {
                 usize::from(area.width),
                 Style::default().fg(Color::Yellow),
             );
-            return;
+            return links;
         }
         let rows = self.rows;
         let range = visible_range(self.scroll, rows, area.height);
@@ -211,9 +354,10 @@ impl ChatView<'_> {
                 buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(color));
             }
             for span in &row.spans {
-                self.draw_span(span, area, y, idx, &range, row_bg, selected, buf);
+                self.draw_span(span, area, y, idx, &range, row_bg, selected, buf, &mut links);
             }
         }
+        links
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -227,6 +371,7 @@ impl ChatView<'_> {
         row_bg: Option<Color>,
         selected: bool,
         buf: &mut Buffer,
+        links: &mut Vec<Osc8Link>,
     ) {
         let bg = |s: Style| match row_bg {
             Some(color) => {
@@ -246,6 +391,24 @@ impl ChatView<'_> {
             RowSpan::Text { x, text, style } => {
                 if *x < area.width {
                     buf.set_stringn(area.x + x, y, text, usize::from(area.width - x), bg(*style));
+                }
+            }
+            RowSpan::Link { x, text, style, url, id } => {
+                if *x < area.width {
+                    let eff_style = bg(*style);
+                    let max_cols = usize::from(area.width - x);
+                    buf.set_stringn(area.x + x, y, text, max_cols, eff_style);
+                    let visible = clip_to_cols(text, max_cols);
+                    if !visible.is_empty() {
+                        links.push(Osc8Link {
+                            x: area.x + x,
+                            y,
+                            text: visible,
+                            style: eff_style,
+                            url: url.clone(),
+                            id: id.clone(),
+                        });
+                    }
                 }
             }
             RowSpan::Emote { x, file, .. } => {
@@ -544,4 +707,68 @@ mod tests {
         assert!(visible_range(&back, &r, 10).contains(&5));
     }
 
+    #[test]
+    fn encode_osc8_url_validates_and_percent_encodes() {
+        assert_eq!(
+            encode_osc8_url("https://botland.com.pl/moduly-i-tagi"),
+            Some("https://botland.com.pl/moduly-i-tagi".to_string())
+        );
+        let unicode = encode_osc8_url("https://example.org/żółć").unwrap();
+        assert!(unicode.is_ascii() && unicode.contains("%C5%BC"), "{unicode}");
+        assert_eq!(encode_osc8_url("javascript:alert(1)"), None);
+        assert_eq!(encode_osc8_url("https://x.pl/a\x1b]8;;"), None);
+        assert_eq!(encode_osc8_url("https://x.pl/a\u{009C}b"), None);
+        let too_long = format!("https://example.org/{}", "a".repeat(MAX_OSC8_URL_BYTES));
+        assert_eq!(encode_osc8_url(&too_long), None);
+    }
+
+    #[test]
+    fn write_osc8_links_emits_id_grouped_hyperlinks_and_restores_cursor() {
+        let links = vec![
+            Osc8Link {
+                x: 6,
+                y: 2,
+                text: "https://botland.com.pl/moduly-i-".into(),
+                style: Style::default().fg(Color::Rgb(110, 185, 255)).add_modifier(Modifier::UNDERLINED),
+                url: "https://botland.com.pl/moduly-i-tagi-rfid/6765.html".into(),
+                id: "pt-1-0".into(),
+            },
+            Osc8Link {
+                x: 6,
+                y: 3,
+                text: "tagi-rfid/6765.html".into(),
+                style: Style::default().fg(Color::Rgb(110, 185, 255)).add_modifier(Modifier::UNDERLINED),
+                url: "https://botland.com.pl/moduly-i-tagi-rfid/6765.html".into(),
+                id: "pt-1-0".into(),
+            },
+            Osc8Link {
+                x: 0,
+                y: 4,
+                text: "zły".into(),
+                style: Style::default(),
+                url: "https://x.pl/\x07bad".into(),
+                id: "pt-1-1".into(),
+            },
+            Osc8Link {
+                x: 0,
+                y: 5,
+                text: "https://x.pl/\x1bbadtxt".into(),
+                style: Style::default(),
+                url: "https://x.pl/ok".into(),
+                id: "pt-1-2".into(),
+            },
+        ];
+        let mut buf = Vec::new();
+        write_osc8_links(&mut buf, &links, Some((4, 9))).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.starts_with("\x1b[?25l"), "ukrywa kursor na czas rysowania: {out:?}");
+        assert!(out.contains(
+            "\x1b]8;id=pt-1-0;https://botland.com.pl/moduly-i-tagi-rfid/6765.html\x1b\\https://botland.com.pl/moduly-i-\x1b]8;;\x1b\\"
+        ));
+        assert!(out.contains(
+            "\x1b]8;id=pt-1-0;https://botland.com.pl/moduly-i-tagi-rfid/6765.html\x1b\\tagi-rfid/6765.html\x1b]8;;\x1b\\"
+        ));
+        assert!(!out.contains("bad") && !out.contains("badtxt"), "niebezpieczny link musi zostać pominięty");
+        assert!(out.ends_with("\x1b[10;5H\x1b[?25h"), "kursor powinien wrócić na (4, 9) i zostać pokazany: {out:?}");
+    }
 }

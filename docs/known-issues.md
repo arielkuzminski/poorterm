@@ -30,6 +30,7 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Brak odpowiedzi terminala:** półbloki (jak dotąd); wymuszenie `--protocol=sixel` pomija sondę.
 - **Dźwięk pipa w Konsole:** `pw-play` może zakończyć się sukcesem przy wyciszonym sinku, a BEL zależy od ustawień dzwonka w profilu i powiadomień KDE — brak potwierdzenia na żywo.
 - **Otwieranie linków:** `o` używa `xdg-open` i nie pokazuje błędu, gdy przeglądarka nie zostanie otwarta (kod wyjścia jest ignorowany).
+- **Klikalne wielowierszowe linki (OSC 8):** zawinięte adresy wysyłają sekwencje OSC 8 ze wspólnym `id` ([ADR-0015](adr/0015-osc8-hyperlinks.md), *Accepted*), a adresy przekraczające limit `2048 B` są po cichu pomijane w OSC 8 (pozostają otwieralne przez `o` / `1`–`9`). Wymaga potwierdzenia na żywo w Konsole na Fedorze (w profilu Konsole musi być włączone *Zezwalaj na sekwencje ucieczki dla łączy* / `AllowEscapedLinks=true`) oraz w `Terminal.app` (brak wsparcia OSC 8 — oczekiwane ignorowanie sekwencji).
 - **Klawisze:** `Alt+↑` i `Ctrl+↑` mogą być przechwytywane przez skróty KWin/KDE; `↑` i `j`/`k` działają.
 
 ### Niezweryfikowane terminale i platformy
