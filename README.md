@@ -6,7 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-%E2%89%A5%201.88-dea584?logo=rust&logoColor=white)](Cargo.toml)
 [![Edycja](https://img.shields.io/badge/edycja-2024-orange)](Cargo.toml)
-[![Testy](https://img.shields.io/badge/testy-362%20przechodzi-brightgreen)](#-rozwój)
+[![Testy](https://img.shields.io/badge/testy-363%20przechodzi-brightgreen)](#-rozwój)
 [![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
 [![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
 [![Wydanie](https://img.shields.io/github/v/release/arielkuzminski/poorterm?include_prereleases&label=wydanie)](https://github.com/arielkuzminski/poorterm/releases)
@@ -45,8 +45,8 @@
 
 | | |
 |---|---|
-| **~15,6 tys.** | wierszy kodu Rust |
-| **362** | testów jednostkowych |
+| **~15,7 tys.** | wierszy kodu Rust |
+| **363** | testów jednostkowych |
 | **15** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
 | **14** | notatek badawczych ([research](docs/research/README.md)) |
 | **3** | systemy: macOS, Linux, WSL2/Windows |
