@@ -14,7 +14,7 @@ Ustalić, dlaczego długie linki zawinięte w `poorterm` na kilka wierszy są uc
   - Dla emulatora terminala (Konsole) nie jest to jeden wiersz zawinięty miękkim łamaniem (soft-wrap), tylko osobne wiersze rozdzielone spacjami wcięcia. Wbudowany detektor regex terminala dopasowuje wyłącznie fragment z pierwszej linii (np. `https://botland.com.pl/moduly-i-`, bez końcowego `-` → `https://botland.com.pl/moduly-i`).
 - **Standard OSC 8 i grupowanie wielowierszowe (`id=`):**
   - Specyfikacja OSC 8 (`ESC ] 8 ; params ; URI ESC \ <tekst> ESC ] 8 ; ; ESC \`) pozwala podać jawny cel URI niezależnie od tekstu na ekranie oraz parametr `id=<wartość>`.
-  - Gdy każdy zawinięty fragment tego samego linku ma ten sam `id` i ten sam pełny `URI`, **Konsole** traktuje wszystkie wiersze jako jedno hiperłącze (podświetla całość przy najechaniu i otwiera pełny URL po `Ctrl+Click`), podobnie jak Kitty, Ghostty, WezTerm, iTerm2, foot i Windows Terminal.
+  - Każdy zawinięty fragment niesie pełny `URI`, więc `Ctrl+Click` w dowolny fragment otwiera cały adres niezależnie od emulatora. Wspólne `id` pozwala terminalom, które je obsługują (wg specyfikacji m.in. Kitty, Ghostty, WezTerm, iTerm2, foot, Windows Terminal), traktować wszystkie wiersze jako jedno hiperłącze (wspólne podświetlenie przy najechaniu). Czy **Konsole** grupuje fragmenty po `id`, czy podświetla każdy osobno, nie zostało sprawdzone na żywo — na otwierany adres to nie wpływa.
 - **Konfiguracja Konsole:**
   - W Konsole obsługa hiperłączy z sekwencji escape zależy od ustawienia profilu `AllowEscapedLinks=true` (*Edytuj bieżący profil → Mysz → Różne → Zezwalaj na sekwencje ucieczki dla łączy*).
 - **Ograniczenia `ratatui` 0.30 i bezpieczeństwo:**

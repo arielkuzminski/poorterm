@@ -1,6 +1,6 @@
 # ADR-0015: Klikalne wielowierszowe linki przez OSC 8
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19)
 - **Data:** 2026-12-17
 - **Powiązany research:** [14 — klikalne wielowierszowe linki (OSC 8)](../research/14-osc8-hyperlinks.md)
 
@@ -26,7 +26,7 @@ Gdy długi link w czacie zawija się na kilka wierszy (z wcięciem `INDENT = 6`)
 - Brak regresji zaznaczania tekstu przy `mouse = false` i brak przebić pod otwartymi popupami.
 
 ## Decyzja
-Propozycja: **opcja 1** — nakładka OSC 8 z grupowaniem po `id`:
+Wybrano **opcję 1** — nakładka OSC 8 z grupowaniem po `id`:
 
 - **Układ (`src/ui/layout.rs`):** dodane `Piece::Link` i `RowSpan::Link { x, text, style, url, id }`, gdzie `id = format!("pt-{msg_index}-{link_idx}")` łączy wszystkie zawinięte części jednego linku w jedną całość. Ukryte spoilery (`style.spoiler && !m.spoiler_revealed`) zostają zwykłym `RowSpan::Text` z maską `█`, bez emitowania `RowSpan::Link`.
 - **Bezpieczeństwo URI (`src/ui/chat_view.rs`):** `encode_osc8_url` wymaga przejścia przez `opener::validate_url` (`http(s)://`, odrzuca spacje oraz znaki sterujące C0/DEL/C1), koduje procentowo bajty `>= 0x7F` i odrzuca adresy dłuższe niż `MAX_OSC8_URL_BYTES` (`2048` B). `write_osc8_links` waliduje `id` (tylko `[A-Za-z0-9_-]`, ≤ 64 B), odrzuca znaki sterujące w `text`, zachowuje podstawowy styl SGR linku i po wypisaniu wszystkich segmentów przywraca kursor na pozycję z `DrawOutput::cursor`.
