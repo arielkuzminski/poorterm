@@ -550,6 +550,7 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
         }
         NetEvent::Server(ev) => {
             if let (ServerEvent::Message(line), Some(pip)) = (&ev, ctx.pip.as_mut())
+                && !app.channel.is_blocked(&line.nick)
                 && sound::is_pip_event(line, &app.channel.my_nick, chrono::Utc::now())
             {
                 pip.ring(now);
@@ -619,6 +620,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
                 Ok(items) => {
                     let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
                     if let Some(ch) = channel_mut(app, &for_channel) {
+                        let messages = ch.without_blocked(messages);
                         ch.timeline.merge_history(messages);
                         ch.apply_history_votes(&items);
                     }
@@ -637,6 +639,7 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
                 Ok(items) => {
                     let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
                     let added = channel_mut(app, &for_channel).map(|ch| {
+                        let messages = ch.without_blocked(messages);
                         let n = ch.timeline.prepend_older(messages);
                         ch.apply_history_votes(&items);
                         n

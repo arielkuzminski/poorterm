@@ -19,6 +19,14 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Do sprawdzenia:** czy po `-1` REST pokazuje jeden głos (zmiana zastępuje `+1`), wyświetlanie w tabeli po ponownym wejściu na kanał oraz porównanie z klientem WWW.
 - **Znane ograniczenie:** oceniona wiadomość nie zlewa się już z poprzednią tego samego autora (bilans przerywa grupowanie).
 
+### Lista ignorowanych — wdrożona, do sprawdzenia na żywo
+- **Było:** wiadomości osoby z listy ignorowanych konta były widoczne, bo `BLOCKS` (JSON `[{name, expires_at}]`) był dzielony po przecinkach jak lista nicków; historia REST, parzące i pip w ogóle nie były filtrowane ([research 16](research/16-ignore-list.md)).
+- **Stan:** ukrywanie na żywo, w historii (także doczytanej) i w parzących, cytaty ignorowanych usuwane, bez pipu, głosy ignorowanych poza bilansem, wygaśnięcie blokady liczone lokalnie; `/ignore`, `/unignore`, `/ignored` ([ADR-0017](adr/0017-ignore-list.md), *Accepted*). Ramka `BLOCKS` potwierdzona podsłuchem 2026-12-21.
+- **Potwierdzone na żywo (2026-12-21):** zignorowanie osoby w przeglądarce od razu ukrywa ją w działającym poorterm (serwer rozsyła `BLOCK` do innych połączeń konta).
+- **Potwierdzone na żywo (2026-12-21):** `/ignore` i `/unignore` wysłane z poorterm.
+- **Do obserwacji:** samoczynne wygaśnięcie blokady czasowej bez restartu (zależy od tego, czy ramka `BLOCK` niesie `expires_at`).
+- **Znane ograniczenia:** po `/unignore` wcześniej ukryte wiadomości nie wracają (świadomie, decyzja użytkownika); ustawienie `hide_blocked_lines: 0` (zwinięte „wiadomość usunięta”) i `blocked_words` nie są obsługiwane; strona starszej historii złożona wyłącznie z wiadomości ignorowanych wygląda jak początek historii.
+
 ### Znacznik pozycji i `←←` — wdrożone, potwierdzone na żywo
 - **Stan:** niebieski znacznik po prawej stronie paska stanu, gdy widok nie jest na najnowszych wiadomościach (`↑ wyżej w historii` / `↓ N nowych`, z podpowiedzią `←← na dół`), oraz gest `←←` (≤ 400 ms) wracający na dół i do pisania ([ADR-0016](adr/0016-scroll-indicator-and-jump-to-latest.md), *Accepted*). Pokryte testami jednostkowymi; działanie potwierdzone na żywo 2026-12-19 (Windows Terminal, `#pancernik3`).
 - **Uwaga:** przytrzymanie `←` w trybie wyboru działa jak `←←` (powtarzanie klawisza) — świadomie, bo kończy się w tym samym miejscu.

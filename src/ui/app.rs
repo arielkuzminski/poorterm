@@ -15,7 +15,10 @@ use super::{
 use crate::{
     api::HotPage,
     model::{Channel, Message, Timeline},
-    poorchat::{decoder::ServerEvent, tags::AttachmentKind},
+    poorchat::{
+        decoder::{BlockEntry, ServerEvent},
+        tags::AttachmentKind,
+    },
     text::{plain_text, strip_controls, urls_in_text},
 };
 
@@ -94,6 +97,8 @@ pub enum Mode {
     Channels { filter: String, idx: usize },
     /// Widok parzących wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`).
     Hot,
+    /// Okno listy ignorowanych (`/ignored`, ADR-0017): zaznaczona pozycja.
+    Ignored { idx: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +166,62 @@ fn join_argument(line: &str) -> Option<&str> {
         return Some("");
     }
     line.strip_prefix("/join ").map(str::trim)
+}
+
+/// Czasy ignorowania jak w menu klienta WWW (1 godzina, 1 dzień, 7 dni, 30 dni); brak = na zawsze.
+const IGNORE_DURATIONS: &[(&str, i64)] = &[("1h", 3600), ("1d", 86_400), ("7d", 604_800), ("30d", 2_592_000)];
+
+/// Polecenie listy ignorowanych (ADR-0017).
+#[derive(Debug, PartialEq)]
+enum IgnoreCommand<'a> {
+    List,
+    Add { nick: &'a str, seconds: Option<i64> },
+    Remove(&'a str),
+}
+
+/// Nick do `BLOCK`/`UNBLOCK`: bez spacji i znaków sterujących, nie kanał, nie parametr końcowy IRC.
+fn valid_ignore_nick(nick: &str) -> bool {
+    !nick.is_empty()
+        && nick.len() <= 64
+        && !nick.starts_with(['#', '&', ':'])
+        && !nick.chars().any(|c| c.is_whitespace() || c.is_control() || c == ',')
+}
+
+/// Rozpoznaje `/ignore [nick [1h|1d|7d|30d]]`, `/ignored` i `/unignore nick` (`None` = inny wiersz).
+fn ignore_command(line: &str) -> Option<Result<IgnoreCommand<'_>, String>> {
+    let mut words = line.split_whitespace();
+    let cmd = words.next()?;
+    let args: Vec<&str> = words.collect();
+    fn nick(raw: &str) -> &str {
+        raw.strip_prefix('@').unwrap_or(raw)
+    }
+    let result = match (cmd, args.as_slice()) {
+        ("/ignored", []) | ("/ignore", []) => Ok(IgnoreCommand::List),
+        ("/ignore", [who]) => Ok(IgnoreCommand::Add { nick: nick(who), seconds: None }),
+        ("/ignore", [who, time]) => match IGNORE_DURATIONS.iter().find(|(k, _)| k.eq_ignore_ascii_case(time)) {
+            Some((_, secs)) => Ok(IgnoreCommand::Add { nick: nick(who), seconds: Some(*secs) }),
+            None => Err(format!("nieznany czas: {time} (dozwolone: 1h, 1d, 7d, 30d albo nic = na zawsze)")),
+        },
+        ("/unignore", [who]) => Ok(IgnoreCommand::Remove(nick(who))),
+        ("/ignore" | "/ignored" | "/unignore", _) => {
+            Err(String::from("użycie: /ignore nick [1h|1d|7d|30d], /unignore nick, /ignored"))
+        }
+        _ => return None,
+    };
+    Some(result.and_then(|c| match c {
+        IgnoreCommand::Add { nick, .. } | IgnoreCommand::Remove(nick) if !valid_ignore_nick(nick) => {
+            Err(format!("niepoprawny nick: {nick}"))
+        }
+        c => Ok(c),
+    }))
+}
+
+/// Chwila wygaśnięcia do paska stanu: „do 24.12 10:41” albo „na zawsze”.
+fn describe_expiry(expires_at: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    match expires_at {
+        Some(t) => format!("do {}", t.with_timezone(&chrono::Local).format("%d.%m %H:%M")),
+        None => String::from("na zawsze"),
+    }
 }
 
 /// Nazwa kanału z wpisu użytkownika: brakujący `#` dopisujemy, niepoprawną nazwę odrzucamy.
@@ -301,8 +362,9 @@ impl App {
         match result {
             Ok(data) => {
                 let mut timeline = Timeline::new();
-                for item in &data.items {
-                    timeline.push(Message::from_history(item));
+                let messages: Vec<Message> = data.items.iter().map(Message::from_history).collect();
+                for m in self.channel.without_blocked(messages) {
+                    timeline.push(m);
                 }
                 let first_key = timeline.iter().find_map(|m| m.id.clone());
                 hot.page = data.page;
@@ -567,7 +629,43 @@ impl App {
             }
             Mode::Channels { filter, idx } => self.channels_key(key, filter, idx),
             Mode::Hot => self.hot_key(key),
+            Mode::Ignored { idx } => self.ignored_key(key, idx),
         }
+    }
+
+    /// Pozycje okna ignorowanych: nick i opis wygaśnięcia, alfabetycznie.
+    pub fn ignored_entries(&self) -> Vec<(String, String)> {
+        self.channel
+            .blocked
+            .active(chrono::Utc::now())
+            .into_iter()
+            .map(|e| (e.name.clone(), describe_expiry(e.expires_at)))
+            .collect()
+    }
+
+    /// Klawisze okna ignorowanych: `↑`/`↓` wybór, `Del`/`u` przestań ignorować, `Esc`/`Enter`/`q` zamknij.
+    fn ignored_key(&mut self, key: KeyEvent, idx: usize) -> Vec<Action> {
+        let entries = self.ignored_entries();
+        let last = entries.len().saturating_sub(1);
+        let idx = idx.min(last);
+        let mut actions = Vec::new();
+        let next = match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
+                self.mode = Mode::Normal;
+                return Vec::new();
+            }
+            KeyCode::Up | KeyCode::Char('k') => idx.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (idx + 1).min(last),
+            KeyCode::Delete | KeyCode::Char('u') => {
+                if let Some((name, _)) = entries.get(idx) {
+                    actions = self.run_ignore(IgnoreCommand::Remove(name));
+                }
+                idx.min(entries.len().saturating_sub(2))
+            }
+            _ => idx,
+        };
+        self.mode = Mode::Ignored { idx: next };
+        actions
     }
 
     fn normal_key(&mut self, key: KeyEvent, now: Instant) -> Vec<Action> {
@@ -730,6 +828,18 @@ impl App {
                 }
             };
         }
+        if let Some(res) = ignore_command(text.trim()) {
+            return match res {
+                Ok(cmd) => {
+                    self.editor.take();
+                    self.run_ignore(cmd)
+                }
+                Err(msg) => {
+                    self.status = msg;
+                    Vec::new()
+                }
+            };
+        }
         if let Some(arg) = join_argument(text.trim()) {
             if arg.is_empty() {
                 self.editor.take();
@@ -776,6 +886,57 @@ impl App {
             None => {
                 self.status = String::from("za szybko — poczekaj chwilę");
                 Vec::new()
+            }
+        }
+    }
+
+    /// Wykonuje `/ignore`, `/unignore` albo `/ignored`. Lista zmienia się od razu (jak w kliencie WWW),
+    /// a serwer dostaje `BLOCK <nick> [sekundy]` / `UNBLOCK <nick>`.
+    fn run_ignore(&mut self, cmd: IgnoreCommand<'_>) -> Vec<Action> {
+        let now = chrono::Utc::now();
+        match cmd {
+            IgnoreCommand::List => {
+                self.completer.reset();
+                self.status.clear();
+                self.mode = Mode::Ignored { idx: 0 };
+                Vec::new()
+            }
+            IgnoreCommand::Add { nick, seconds } => {
+                if crate::text::nick_eq(nick, &self.channel.my_nick) {
+                    self.status = String::from("nie możesz ignorować samego siebie");
+                    return Vec::new();
+                }
+                // Nick w pisowni serwera, jeśli ktoś taki jest na kanale.
+                let name = self
+                    .channel
+                    .users
+                    .get(&nick.to_lowercase())
+                    .map_or_else(|| nick.to_string(), |u| u.nick.clone());
+                let expires_at = seconds.map(|s| now + chrono::TimeDelta::seconds(s));
+                let entry = BlockEntry { name: name.clone(), expires_at };
+                self.channel.apply(&ServerEvent::Block(entry), Instant::now());
+                self.status = format!("ignorujesz {name} ({}) — wiadomości tej osoby są ukryte", describe_expiry(expires_at));
+                let line = match seconds {
+                    Some(s) => format!("BLOCK {name} {s}"),
+                    None => format!("BLOCK {name}"),
+                };
+                vec![Action::SendLine(line)]
+            }
+            IgnoreCommand::Remove(nick) => {
+                let Some(name) = self
+                    .channel
+                    .blocked
+                    .active(now)
+                    .into_iter()
+                    .find(|e| crate::text::nick_eq(&e.name, nick))
+                    .map(|e| e.name.clone())
+                else {
+                    self.status = format!("{nick} nie jest na liście ignorowanych");
+                    return Vec::new();
+                };
+                self.channel.apply(&ServerEvent::Unblock(name.clone()), Instant::now());
+                self.status = format!("{name} usunięty z ignorowanych — nowe wiadomości będą widoczne");
+                vec![Action::SendLine(format!("UNBLOCK {name}"))]
             }
         }
     }
@@ -1882,6 +2043,94 @@ mod tests {
                 item(&format!("h{page}-2"), "druga", 10, false),
             ],
         }
+    }
+
+    #[test]
+    fn ignore_command_parsing() {
+        assert_eq!(ignore_command("/ignored"), Some(Ok(IgnoreCommand::List)));
+        assert_eq!(ignore_command("/ignore"), Some(Ok(IgnoreCommand::List)));
+        assert_eq!(ignore_command("/ignore @Natret"), Some(Ok(IgnoreCommand::Add { nick: "Natret", seconds: None })));
+        assert_eq!(ignore_command("/ignore Natret 7D"), Some(Ok(IgnoreCommand::Add { nick: "Natret", seconds: Some(604_800) })));
+        assert_eq!(ignore_command("/unignore Natret"), Some(Ok(IgnoreCommand::Remove("Natret"))));
+        assert!(matches!(ignore_command("/ignore Natret 2h"), Some(Err(_))));
+        assert!(matches!(ignore_command("/ignore #kanal"), Some(Err(_))));
+        assert!(matches!(ignore_command("/unignore"), Some(Err(_))));
+        assert_eq!(ignore_command("/ignorek x"), None);
+        assert_eq!(ignore_command("hej /ignore x"), None);
+    }
+
+    #[test]
+    fn ignore_hides_at_once_and_sends_block() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[
+            ":srv 353 Wotan91 = #pancernik :BloodDeath Ktos",
+            "@msgid=m1 :BloodDeath!u@h PRIVMSG #pancernik :wysryw",
+            "@msgid=m2 :Ktos!u@h PRIVMSG #pancernik :ok",
+        ]);
+        typing(&mut app, "/ignore blooddeath 1d", t0);
+        let actions = app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("BLOCK BloodDeath 86400".into())], "pisownia nicka z listy kanału");
+        assert!(app.channel.timeline.get("m1").is_none() && app.channel.timeline.get("m2").is_some());
+        assert!(app.editor.text().is_empty());
+        typing(&mut app, "/ignored", t0);
+        app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(app.mode, Mode::Ignored { idx: 0 });
+        let entries = app.ignored_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "BloodDeath");
+        assert!(entries[0].1.starts_with("do "), "{entries:?}");
+        app.on_key(key(KeyCode::Esc), t0, 20);
+        assert_eq!(app.mode, Mode::Normal);
+        typing(&mut app, "/unignore BLOODDEATH", t0);
+        let actions = app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("UNBLOCK BloodDeath".into())]);
+        assert!(app.ignored_entries().is_empty());
+    }
+
+    #[test]
+    fn ignored_window_navigates_and_unignores() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[r#":Wotan91!u@h BLOCKS :[{"name": "Beta", "expires_at": null}, {"name": "Alfa", "expires_at": null}, {"name": "Gamma", "expires_at": null}]"#]);
+        typing(&mut app, "/ignore", t0);
+        app.on_key(key(KeyCode::Enter), t0, 20);
+        app.on_key(key(KeyCode::Down), t0, 20);
+        app.on_key(key(KeyCode::Down), t0, 20);
+        app.on_key(key(KeyCode::Down), t0, 20);
+        assert_eq!(app.mode, Mode::Ignored { idx: 2 }, "zatrzymuje się na ostatniej");
+        let actions = app.on_key(key(KeyCode::Delete), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("UNBLOCK Gamma".into())]);
+        assert_eq!(app.mode, Mode::Ignored { idx: 1 }, "zaznaczenie przechodzi na nową ostatnią");
+        app.on_key(key(KeyCode::Up), t0, 20);
+        let actions = app.on_key(key(KeyCode::Char('u')), t0, 20);
+        assert_eq!(actions, vec![Action::SendLine("UNBLOCK Alfa".into())]);
+        assert_eq!(app.ignored_entries().iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), vec!["Beta"]);
+        app.on_key(key(KeyCode::Enter), t0, 20);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn ignore_refuses_self_and_unknown_unignore() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[]);
+        typing(&mut app, "/ignore wotan91", t0);
+        assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
+        assert_eq!(app.status, "nie możesz ignorować samego siebie");
+        app.editor.take();
+        typing(&mut app, "/unignore Nikt", t0);
+        assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
+        assert_eq!(app.status, "Nikt nie jest na liście ignorowanych");
+    }
+
+    #[test]
+    fn blocks_frame_hides_existing_and_hot_messages() {
+        let mut app = app_with(&[
+            "@msgid=m1 :nick1!u@h PRIVMSG #pancernik :x",
+            r#":Wotan91!u@h BLOCKS :[{"name": "nick1", "expires_at": null}]"#,
+        ]);
+        assert!(app.channel.timeline.is_empty());
+        app.open_hot(1);
+        app.apply_hot_page("#pancernik", 1, Ok(hot_sample_page(1, 1)));
+        assert!(app.hot.as_ref().unwrap().timeline.is_empty(), "parzące od ignorowanego też ukryte");
     }
 
     #[test]

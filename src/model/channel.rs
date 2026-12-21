@@ -4,13 +4,14 @@
 //! a upływ czasu przez `tick`. Model nie robi I/O.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
 
 use super::{
+    blocks::BlockList,
     message::{Badges, Message, MessageState, ReplyRef, rank_from_prefix},
     outbox::{ECHO_TIMEOUT, Outbox},
     timeline::Timeline,
@@ -68,8 +69,8 @@ pub struct Channel {
     pub users: BTreeMap<String, UserInfo>,
     pub my_nick: String,
     pub outbox: Outbox,
-    /// Zablokowane nicki w postaci `user_key` (małe litery); porównanie nie zależy od wielkości liter.
-    pub blocked: HashSet<String>,
+    /// Ignorowani (lista konta z serwera, ADR-0017); porównanie nie zależy od wielkości liter.
+    pub blocked: BlockList,
     orphans: Vec<(Instant, Orphan)>,
     /// Limity `multiline` z negocjacji CAP; `None` = serwer nie potwierdził (wtedy bez `BATCH`).
     multiline: Option<MultilineLimits>,
@@ -114,7 +115,7 @@ impl Channel {
             users: BTreeMap::new(),
             my_nick: String::new(),
             outbox: Outbox::new(),
-            blocked: HashSet::new(),
+            blocked: BlockList::default(),
             orphans: Vec::new(),
             multiline: None,
             votes: HashMap::new(),
@@ -132,6 +133,40 @@ impl Channel {
         self.my_nick = from.my_nick.clone();
         self.blocked = from.blocked.clone();
         self.multiline = from.multiline;
+        // Odłożony bufor mógł zebrać wiadomości osoby zignorowanej w międzyczasie.
+        self.on_blocks_changed();
+    }
+
+    /// Czy wiadomości `nick` mają być teraz ukryte (lista ignorowanych, z wygaśnięciem).
+    pub fn is_blocked(&self, nick: &str) -> bool {
+        self.blocked.is_blocked(nick, Utc::now())
+    }
+
+    /// Odfiltrowuje z historii REST (i widoku parzących) wiadomości ignorowanych i ich cytaty.
+    pub fn without_blocked(&self, messages: Vec<Message>) -> Vec<Message> {
+        let now = Utc::now();
+        messages.into_iter().filter_map(|mut m| (!hide_blocked(&self.blocked, &mut m, now)).then_some(m)).collect()
+    }
+
+    /// Po zmianie listy ignorowanych: usuwa ich wiadomości i cytaty z bufora, przelicza bilans głosów.
+    fn on_blocks_changed(&mut self) {
+        let now = Utc::now();
+        let blocked = &self.blocked;
+        let mut hidden: Vec<String> = Vec::new();
+        for m in self.timeline.iter_mut() {
+            if hide_blocked(blocked, m, now) {
+                hidden.push(m.nick.to_lowercase());
+            }
+        }
+        hidden.sort();
+        hidden.dedup();
+        for nick in hidden {
+            self.timeline.remove_nick(&nick);
+        }
+        let ids: Vec<String> = self.votes.keys().cloned().collect();
+        for id in ids {
+            self.refresh_score(&id);
+        }
     }
 
     /// Kanał, którego dotyczy zdarzenie (`None` = zdarzenie ogólne, np. `QUIT`, `NICK`).
@@ -220,7 +255,16 @@ impl Channel {
                 }
             }
             ServerEvent::Blocks(list) => {
-                self.blocked = list.iter().map(|n| user_key(n)).collect();
+                self.blocked.replace(list);
+                self.on_blocks_changed();
+            }
+            ServerEvent::Block(entry) => {
+                self.blocked.add(entry.clone());
+                self.on_blocks_changed();
+            }
+            ServerEvent::Unblock(nick) => {
+                self.blocked.remove(nick);
+                self.on_blocks_changed();
             }
             _ => {}
         }
@@ -260,13 +304,13 @@ impl Channel {
                 return;
             }
         }
-        if self.blocked.contains(&user_key(&line.nick)) {
-            return;
-        }
         if let Some(id) = &line.msgid && self.timeline.get(id).is_some() {
             return;
         }
         let mut msg = Message::from_chat_line(line, msg_time);
+        if hide_blocked(&self.blocked, &mut msg, Utc::now()) {
+            return;
+        }
         msg.badges.rank = rank;
         if let Some(info) = self.users.get_mut(&user_key(&line.nick)) {
             info.last_active = Some(now);
@@ -453,7 +497,12 @@ impl Channel {
 
     /// Bilans netto w `Message::score` (`None`, gdy suma wynosi 0).
     fn refresh_score(&mut self, msgid: &str) {
-        let sum: i32 = self.votes.get(msgid).map_or(0, |v| v.values().sum());
+        // Głosy ignorowanych nie liczą się do bilansu (jak w kliencie WWW).
+        let now = Utc::now();
+        let sum: i32 = self
+            .votes
+            .get(msgid)
+            .map_or(0, |v| v.iter().filter(|(nick, _)| !self.blocked.is_blocked(nick, now)).map(|(_, v)| v).sum());
         let score = (sum != 0).then_some(sum);
         if let Some(m) = self.timeline.get_mut(msgid)
             && m.score != score
@@ -488,8 +537,12 @@ impl Channel {
 
     /// Nicki od najbardziej aktywnych (do dopełniania klawiszem Tab).
     pub fn nicks_by_activity(&self) -> Vec<&str> {
-        let mut nicks: Vec<(&str, Option<Instant>)> =
-            self.users.values().map(|i| (i.nick.as_str(), i.last_active)).collect();
+        let mut nicks: Vec<(&str, Option<Instant>)> = self
+            .users
+            .values()
+            .filter(|i| !self.is_blocked(&i.nick))
+            .map(|i| (i.nick.as_str(), i.last_active))
+            .collect();
         nicks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         nicks.into_iter().map(|(n, _)| n).collect()
     }
@@ -498,6 +551,19 @@ impl Channel {
     pub fn orphan_count(&self) -> usize {
         self.orphans.len()
     }
+}
+
+/// Czy wiadomość jest od ignorowanego (do ukrycia); cytat ignorowanego jest z niej usuwany,
+/// tak jak w kliencie WWW (`reply = null`).
+fn hide_blocked(blocked: &BlockList, m: &mut Message, now: DateTime<Utc>) -> bool {
+    if blocked.is_blocked(&m.nick, now) {
+        return true;
+    }
+    if m.reply.as_ref().and_then(|r| r.nick.as_deref()).is_some_and(|n| blocked.is_blocked(n, now)) {
+        m.reply = None;
+        m.touch();
+    }
+    false
 }
 
 fn take_orphans(orphans: &mut Vec<(Instant, Orphan)>, msg: &mut Message) {
@@ -548,7 +614,10 @@ fn truncate_utf8(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::poorchat::tags::{Attachment, AttachmentKind, Embed};
+    use crate::poorchat::{
+        decoder::BlockEntry,
+        tags::{Attachment, AttachmentKind, Embed, ReplyMeta},
+    };
 
     fn line(msgid: &str, nick: &str, text: &str) -> ChatLine {
         ChatLine {
@@ -759,16 +828,128 @@ mod tests {
         assert!(c.timeline.get("m2").is_some());
     }
 
+    fn block(name: &str, expires_at: Option<DateTime<Utc>>) -> BlockEntry {
+        BlockEntry { name: name.into(), expires_at }
+    }
+
+    fn reply_line(msgid: &str, nick: &str, quoted: &str) -> ChatLine {
+        let mut l = line(msgid, nick, "odpowiedź");
+        l.reply_to = Some("q1".into());
+        l.reply = Some(ReplyMeta { id: "q1".into(), user_name: Some(quoted.into()), text: "cytat".into() });
+        l
+    }
+
     #[test]
     fn blocked_nick_ignores_case() {
         let mut c = chan();
         let t0 = Instant::now();
-        c.apply(&ServerEvent::Blocks(vec!["Spamer".into()]), t0);
+        c.apply(&ServerEvent::Blocks(vec![block("Spamer", None)]), t0);
         c.apply(&ServerEvent::Message(line("m1", "SPAMER", "a")), t0);
         c.apply(&ServerEvent::Message(line("m2", "spamer", "b")), t0);
         c.apply(&ServerEvent::Message(line("m3", "Ktos", "c")), t0);
         assert!(c.timeline.get("m1").is_none() && c.timeline.get("m2").is_none());
         assert!(c.timeline.get("m3").is_some());
+    }
+
+    #[test]
+    fn expired_block_no_longer_hides() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        let past = Utc::now() - chrono::TimeDelta::seconds(5);
+        let future = Utc::now() + chrono::TimeDelta::days(3);
+        c.apply(&ServerEvent::Blocks(vec![block("Stary", Some(past)), block("BloodDeath", Some(future))]), t0);
+        c.apply(&ServerEvent::Message(line("m1", "Stary", "a")), t0);
+        c.apply(&ServerEvent::Message(line("m2", "BloodDeath", "b")), t0);
+        assert!(c.timeline.get("m1").is_some(), "wygasły wpis nie ukrywa");
+        assert!(c.timeline.get("m2").is_none());
+    }
+
+    #[test]
+    fn blocks_after_history_purge_buffer_and_quotes() {
+        // Historia REST bywa szybsza niż `BLOCKS` po zalogowaniu.
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Message(line("m1", "BloodDeath", "a")), t0);
+        c.apply(&ServerEvent::Message(reply_line("m2", "Ktos", "blooddeath")), t0);
+        c.apply(&ServerEvent::Message(line("m3", "Ktos", "c")), t0);
+        c.apply(&ServerEvent::Blocks(vec![block("BloodDeath", None)]), t0);
+        assert!(c.timeline.get("m1").is_none());
+        let m2 = c.timeline.get("m2").expect("odpowiedź innej osoby zostaje");
+        assert!(m2.reply.is_none(), "cytat ignorowanego znika");
+        assert!(c.timeline.get("m3").is_some());
+    }
+
+    #[test]
+    fn live_reply_quoting_blocked_loses_quote() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Block(block("BloodDeath", None)), t0);
+        c.apply(&ServerEvent::Message(reply_line("m1", "Ktos", "BloodDeath")), t0);
+        c.apply(&ServerEvent::Message(reply_line("m2", "Ktos", "Inny")), t0);
+        assert!(c.timeline.get("m1").unwrap().reply.is_none());
+        assert!(c.timeline.get("m2").unwrap().reply.is_some());
+    }
+
+    #[test]
+    fn unblock_shows_new_messages() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Block(block("Natret", None)), t0);
+        c.apply(&ServerEvent::Message(line("m1", "Natret", "a")), t0);
+        c.apply(&ServerEvent::Unblock("NATRET".into()), t0);
+        c.apply(&ServerEvent::Message(line("m2", "Natret", "b")), t0);
+        assert!(c.timeline.get("m1").is_none() && c.timeline.get("m2").is_some());
+    }
+
+    #[test]
+    fn history_without_blocked() {
+        let mut c = chan();
+        c.apply(&ServerEvent::Blocks(vec![block("BloodDeath", None)]), Instant::now());
+        let now = Utc::now();
+        let msgs = vec![
+            Message::from_chat_line(&line("h1", "BloodDeath", "a"), now),
+            Message::from_chat_line(&reply_line("h2", "Ktos", "BloodDeath"), now),
+            Message::from_chat_line(&line("h3", "Ktos", "c"), now),
+        ];
+        let kept = c.without_blocked(msgs);
+        assert_eq!(kept.iter().filter_map(|m| m.id.as_deref()).collect::<Vec<_>>(), vec!["h2", "h3"]);
+        assert!(kept[0].reply.is_none());
+    }
+
+    #[test]
+    fn blocked_votes_and_completion_are_skipped() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Names {
+            channel: "#pancernik".into(),
+            entries: vec![("BloodDeath".into(), String::new()), ("Ktos".into(), String::new())],
+        }, t0);
+        c.apply(&ServerEvent::Message(line("m1", "Ktos", "tekst")), t0);
+        let vote = |nick: &str, v: i32| ServerEvent::Vote {
+            channel: "#pancernik".into(),
+            msgid: "m1".into(),
+            nick: nick.into(),
+            vote: v,
+        };
+        c.apply(&vote("BloodDeath", -1), t0);
+        c.apply(&vote("Inny", 1), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, None);
+        c.apply(&ServerEvent::Block(block("BloodDeath", None)), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, Some(1), "minus ignorowanego się nie liczy");
+        assert_eq!(c.nicks_by_activity(), vec!["Ktos"], "Tab nie podpowiada ignorowanych");
+        c.apply(&ServerEvent::Unblock("BloodDeath".into()), t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, None);
+    }
+
+    #[test]
+    fn carry_over_purges_parked_buffer() {
+        let t0 = Instant::now();
+        let mut parked = chan();
+        parked.apply(&ServerEvent::Message(line("m1", "BloodDeath", "a")), t0);
+        let mut active = chan();
+        active.apply(&ServerEvent::Block(block("BloodDeath", None)), t0);
+        parked.carry_over(&active);
+        assert!(parked.timeline.get("m1").is_none());
     }
 
     #[test]
