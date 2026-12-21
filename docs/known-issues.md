@@ -25,7 +25,7 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Potwierdzone na żywo (2026-12-21):** zignorowanie osoby w przeglądarce od razu ukrywa ją w działającym poorterm (serwer rozsyła `BLOCK` do innych połączeń konta).
 - **Potwierdzone na żywo (2026-12-21):** `/ignore` i `/unignore` wysłane z poorterm.
 - **Do obserwacji:** samoczynne wygaśnięcie blokady czasowej bez restartu (zależy od tego, czy ramka `BLOCK` niesie `expires_at`).
-- **Znane ograniczenia:** po `/unignore` wcześniej ukryte wiadomości nie wracają (świadomie, decyzja użytkownika); ustawienie `hide_blocked_lines: 0` (zwinięte „wiadomość usunięta”) i `blocked_words` nie są obsługiwane; strona starszej historii złożona wyłącznie z wiadomości ignorowanych wygląda jak początek historii.
+- **Znane ograniczenia:** po `/unignore` wcześniej ukryte wiadomości nie wracają (świadomie, decyzja użytkownika); ustawienie `hide_blocked_lines: 0` (zwinięte „wiadomość usunięta”) i `blocked_words` nie są obsługiwane. Gdy przy otwartym widoku parzących ktoś zostanie zignorowany, jego wiadomości znikają, ale cytaty w parzących zostają do przeładowania strony.
 
 ### Znacznik pozycji i `←←` — wdrożone, potwierdzone na żywo
 - **Stan:** niebieski znacznik po prawej stronie paska stanu, gdy widok nie jest na najnowszych wiadomościach (`↑ wyżej w historii` / `↓ N nowych`, z podpowiedzią `←← na dół`), oraz gest `←←` (≤ 400 ms) wracający na dół i do pisania ([ADR-0016](adr/0016-scroll-indicator-and-jump-to-latest.md), *Accepted*). Pokryte testami jednostkowymi; działanie potwierdzone na żywo 2026-12-19 (Windows Terminal, `#pancernik3`).

@@ -143,12 +143,32 @@ pub struct App {
     last_left: Option<Instant>,
 }
 
+/// Komendy klienta. Nazwy porównujemy bez wielkości liter; inny wiersz w postaci `/słowo`
+/// nie trafia na kanał (literówka w `/ignore` zdradziłaby, kogo ignorujesz). Tekst zaczynający
+/// się od `/` wysyła się jako `//tekst` (ADR-0017).
+const COMMANDS: &[&str] = &["/quit", "/hot", "/join", "/ignore", "/ignored", "/unignore"];
+
+/// Dzieli wiersz na komendę (małymi literami) i resztę, jeśli zaczyna się od `/litery`.
+fn split_command(line: &str) -> Option<(String, &str)> {
+    let rest = line.strip_prefix('/')?;
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let word = &rest[..end];
+    (!word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()))
+        .then(|| (format!("/{}", word.to_ascii_lowercase()), rest[end..].trim()))
+}
+
+/// Wiersz `/słowo` spoza listy komend: `Some(słowo)`; `//tekst` i `/r/polska` to zwykły tekst.
+fn unknown_command(line: &str) -> Option<String> {
+    let (cmd, _) = split_command(line)?;
+    (!COMMANDS.contains(&cmd.as_str())).then_some(cmd)
+}
+
 /// Argument komendy `/hot` (`None`, gdy wiersz nie jest `/hot`). Zwraca numer strony (domyślnie 1).
 fn hot_argument(line: &str) -> Option<Result<u32, String>> {
-    if line == "/hot" {
-        return Some(Ok(1));
+    let (cmd, arg) = split_command(line)?;
+    if cmd != "/hot" {
+        return None;
     }
-    let arg = line.strip_prefix("/hot ")?.trim();
     if arg.is_empty() {
         return Some(Ok(1));
     }
@@ -162,10 +182,8 @@ fn hot_argument(line: &str) -> Option<Result<u32, String>> {
 
 /// Argument komendy `/join` (`None`, gdy wiersz nie jest `/join`). Pusty oznacza samo `/join`.
 fn join_argument(line: &str) -> Option<&str> {
-    if line == "/join" {
-        return Some("");
-    }
-    line.strip_prefix("/join ").map(str::trim)
+    let (cmd, arg) = split_command(line)?;
+    (cmd == "/join").then_some(arg)
 }
 
 /// Czasy ignorowania jak w menu klienta WWW (1 godzina, 1 dzień, 7 dni, 30 dni); brak = na zawsze.
@@ -189,9 +207,9 @@ fn valid_ignore_nick(nick: &str) -> bool {
 
 /// Rozpoznaje `/ignore [nick [1h|1d|7d|30d]]`, `/ignored` i `/unignore nick` (`None` = inny wiersz).
 fn ignore_command(line: &str) -> Option<Result<IgnoreCommand<'_>, String>> {
-    let mut words = line.split_whitespace();
-    let cmd = words.next()?;
-    let args: Vec<&str> = words.collect();
+    let (cmd, rest) = split_command(line)?;
+    let cmd = cmd.as_str();
+    let args: Vec<&str> = rest.split_whitespace().collect();
     fn nick(raw: &str) -> &str {
         raw.strip_prefix('@').unwrap_or(raw)
     }
@@ -451,9 +469,62 @@ impl App {
     /// Zdarzenie serwera; licznik „↓ N nowych” rośnie, gdy nie jesteśmy na dole.
     pub fn apply(&mut self, ev: &ServerEvent, now: Instant) {
         let before = self.channel.timeline.len();
+        // Zdarzenia, które usuwają wiadomości: zapamiętujemy kolejność kluczy, żeby kotwica widoku
+        // i zaznaczenie przeszły na sąsiada zamiast skoczyć na dół.
+        let removes = matches!(
+            ev,
+            ServerEvent::Blocks(_) | ServerEvent::Block(_) | ServerEvent::ClearUser { .. } | ServerEvent::ClearMessage { .. }
+        );
+        let keys: Vec<String> = if removes { self.message_keys() } else { Vec::new() };
         self.channel.apply(ev, now);
+        if removes {
+            self.keep_position(&keys);
+        }
+        if matches!(ev, ServerEvent::Blocks(_) | ServerEvent::Block(_))
+            && let Some(hot) = self.hot.as_mut()
+        {
+            let hidden: Vec<String> =
+                hot.timeline.iter().filter(|m| self.channel.is_blocked(&m.nick)).map(|m| m.nick.clone()).collect();
+            for nick in hidden {
+                hot.timeline.remove_nick(&nick);
+            }
+        }
         if matches!(ev, ServerEvent::Message(_)) && self.scroll != Scroll::Bottom {
             self.new_since_scroll += self.channel.timeline.len().saturating_sub(before);
+        }
+    }
+
+    /// Gdy kotwica widoku albo zaznaczenie wskazują usuniętą wiadomość, przenosi je na najbliższą
+    /// zachowaną (najpierw nowszą, potem starszą); bez sąsiadów widok wraca na dół.
+    fn keep_position(&mut self, keys_before: &[String]) {
+        let replacement = |app: &Self, key: &str| -> Option<Option<String>> {
+            if app.find_msg(key).is_some() {
+                return None;
+            }
+            let pos = keys_before.iter().position(|k| k == key)?;
+            Some(
+                keys_before[pos + 1..]
+                    .iter()
+                    .chain(keys_before[..pos].iter().rev())
+                    .find(|k| app.find_msg(k).is_some())
+                    .cloned(),
+            )
+        };
+        if let Scroll::Anchored { msg_id, .. } = &self.scroll
+            && let Some(next) = replacement(self, msg_id)
+        {
+            self.scroll = match next {
+                Some(msg_id) => Scroll::Anchored { msg_id, row_offset: 0 },
+                None => Scroll::Bottom,
+            };
+        }
+        if let Mode::Select { msg_id } = &self.mode
+            && let Some(next) = replacement(self, msg_id)
+        {
+            self.mode = match next {
+                Some(msg_id) => Mode::Select { msg_id },
+                None => Mode::Normal,
+            };
         }
     }
 
@@ -645,6 +716,10 @@ impl App {
 
     /// Klawisze okna ignorowanych: `↑`/`↓` wybór, `Del`/`u` przestań ignorować, `Esc`/`Enter`/`q` zamknij.
     fn ignored_key(&mut self, key: KeyEvent, idx: usize) -> Vec<Action> {
+        // Litery tylko bez Ctrl/Alt: Ctrl+U (przewijanie w czacie) nie może zdjąć ignora.
+        if matches!(key.code, KeyCode::Char(_)) && key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return Vec::new();
+        }
         let entries = self.ignored_entries();
         let last = entries.len().saturating_sub(1);
         let idx = idx.min(last);
@@ -812,9 +887,13 @@ impl App {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        if text.trim() == "/quit" {
+        if split_command(text.trim()).is_some_and(|(cmd, rest)| cmd == "/quit" && rest.is_empty()) {
             self.editor.take();
             return vec![Action::Quit];
+        }
+        if let Some(cmd) = unknown_command(text.trim()) {
+            self.status = format!("nieznana komenda {cmd} — tekst zaczynający się od / wyślesz jako //…");
+            return Vec::new();
         }
         if let Some(res) = hot_argument(text.trim()) {
             return match res {
@@ -872,6 +951,10 @@ impl App {
             },
             None => None,
         };
+        let text = match text.strip_prefix("//") {
+            Some(rest) => format!("/{rest}"),
+            None => text,
+        };
         match self.channel.compose_ex(&text, reply_id.as_deref(), now) {
             Some(composed) => {
                 self.editor.take();
@@ -914,7 +997,7 @@ impl App {
                     .map_or_else(|| nick.to_string(), |u| u.nick.clone());
                 let expires_at = seconds.map(|s| now + chrono::TimeDelta::seconds(s));
                 let entry = BlockEntry { name: name.clone(), expires_at };
-                self.channel.apply(&ServerEvent::Block(entry), Instant::now());
+                self.apply(&ServerEvent::Block(entry), Instant::now());
                 self.status = format!("ignorujesz {name} ({}) — wiadomości tej osoby są ukryte", describe_expiry(expires_at));
                 let line = match seconds {
                     Some(s) => format!("BLOCK {name} {s}"),
@@ -923,6 +1006,10 @@ impl App {
                 vec![Action::SendLine(line)]
             }
             IgnoreCommand::Remove(nick) => {
+                if !valid_ignore_nick(nick) {
+                    self.status = format!("niepoprawny nick: {nick}");
+                    return Vec::new();
+                }
                 let Some(name) = self
                     .channel
                     .blocked
@@ -934,7 +1021,7 @@ impl App {
                     self.status = format!("{nick} nie jest na liście ignorowanych");
                     return Vec::new();
                 };
-                self.channel.apply(&ServerEvent::Unblock(name.clone()), Instant::now());
+                self.apply(&ServerEvent::Unblock(name.clone()), Instant::now());
                 self.status = format!("{name} usunięty z ignorowanych — nowe wiadomości będą widoczne");
                 vec![Action::SendLine(format!("UNBLOCK {name}"))]
             }
@@ -2085,6 +2172,68 @@ mod tests {
         let actions = app.on_key(key(KeyCode::Enter), t0, 20);
         assert_eq!(actions, vec![Action::SendLine("UNBLOCK BloodDeath".into())]);
         assert!(app.ignored_entries().is_empty());
+    }
+
+    #[test]
+    fn commands_ignore_case_and_unknown_ones_stay_local() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[]);
+        typing(&mut app, "/Ignore Natret", t0);
+        assert_eq!(app.on_key(key(KeyCode::Enter), t0, 20), vec![Action::SendLine("BLOCK Natret".into())]);
+        // Literówka nie może pójść na kanał.
+        typing(&mut app, "/ignroe Natret", t0);
+        assert!(app.on_key(key(KeyCode::Enter), t0, 20).is_empty());
+        assert!(app.status.starts_with("nieznana komenda /ignroe"), "{}", app.status);
+        assert_eq!(app.editor.text(), "/ignroe Natret", "wpis zostaje do poprawy");
+        app.editor.take();
+        // `//` wysyła tekst zaczynający się od `/`, a `/r/polska` to zwykły tekst.
+        let t1 = t0 + Duration::from_secs(1);
+        typing(&mut app, "//ignore to żart", t1);
+        let actions = app.on_key(key(KeyCode::Enter), t1, 20);
+        assert!(matches!(&actions[..], [Action::SendLine(l)] if l.ends_with(" :/ignore to żart")), "{actions:?}");
+        let t2 = t0 + Duration::from_secs(2);
+        typing(&mut app, "/r/polska", t2);
+        let actions = app.on_key(key(KeyCode::Enter), t2, 20);
+        assert!(matches!(&actions[..], [Action::SendLine(l)] if l.ends_with(" :/r/polska")), "{actions:?}");
+        typing(&mut app, "/QUIT", t2);
+        assert_eq!(app.on_key(key(KeyCode::Enter), t2, 20), vec![Action::Quit]);
+    }
+
+    #[test]
+    fn ctrl_letters_do_nothing_in_ignored_window() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[r#":Wotan91!u@h BLOCKS :[{"name": "Beta", "expires_at": null}]"#]);
+        app.mode = Mode::Ignored { idx: 0 };
+        assert!(app.on_key(key_mod(KeyCode::Char('u'), KeyModifiers::CONTROL), t0, 20).is_empty());
+        assert_eq!(app.mode, Mode::Ignored { idx: 0 });
+        assert_eq!(app.ignored_entries().len(), 1, "Ctrl+U nie zdejmuje ignora");
+    }
+
+    #[test]
+    fn ignoring_anchored_message_keeps_view_nearby() {
+        let t0 = Instant::now();
+        let mut app = app_with(&[
+            "@msgid=m1 :Ktos!u@h PRIVMSG #pancernik :a",
+            "@msgid=m2 :Spamer!u@h PRIVMSG #pancernik :b",
+            "@msgid=m3 :Inny!u@h PRIVMSG #pancernik :c",
+            "@msgid=m4 :Spamer!u@h PRIVMSG #pancernik :d",
+        ]);
+        app.scroll = Scroll::Anchored { msg_id: "m2".into(), row_offset: 0 };
+        app.mode = Mode::Select { msg_id: "m4".into() };
+        typing(&mut app, "", t0);
+        app.apply(&ServerEvent::Block(BlockEntry { name: "Spamer".into(), expires_at: None }), t0);
+        assert_eq!(app.scroll, Scroll::Anchored { msg_id: "m3".into(), row_offset: 0 }, "kotwica na nowszym sąsiedzie");
+        assert_eq!(app.mode, Mode::Select { msg_id: "m3".into() }, "zaznaczenie na starszym, gdy nowszego brak");
+    }
+
+    #[test]
+    fn block_while_hot_view_open_hides_there_too() {
+        let mut app = app_with(&[]);
+        app.open_hot(1);
+        app.apply_hot_page("#pancernik", 1, Ok(hot_sample_page(1, 1)));
+        assert!(!app.hot.as_ref().unwrap().timeline.is_empty());
+        app.apply(&ServerEvent::Block(BlockEntry { name: "NICK1".into(), expires_at: None }), Instant::now());
+        assert!(app.hot.as_ref().unwrap().timeline.is_empty());
     }
 
     #[test]

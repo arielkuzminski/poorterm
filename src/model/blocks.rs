@@ -40,6 +40,11 @@ impl BlockList {
         self.entries.get(&key(nick)).is_some_and(|e| e.expires_at.is_none_or(|t| t > now))
     }
 
+    /// Najbliższe wygaśnięcie po `now` (do przeliczenia bilansu głosów, gdy blokada minie).
+    pub fn next_expiry(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.entries.values().filter_map(|e| e.expires_at).filter(|t| *t > now).min()
+    }
+
     /// Wpisy ważne w chwili `now`, alfabetycznie.
     pub fn active(&self, now: DateTime<Utc>) -> Vec<&BlockEntry> {
         let mut list: Vec<&BlockEntry> =
@@ -69,6 +74,8 @@ mod tests {
         assert!(!b.is_blocked("Stary", now), "wygasły wpis nie działa");
         assert!(!b.is_blocked("Ktoś", now));
         assert_eq!(b.active(now).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["BloodDeath"]);
+        assert_eq!(b.next_expiry(now), Some(now + TimeDelta::days(3)));
+        assert_eq!(b.next_expiry(now + TimeDelta::days(4)), None);
     }
 
     #[test]

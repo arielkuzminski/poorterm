@@ -78,6 +78,11 @@ pub struct Channel {
     votes: HashMap<String, BTreeMap<String, i32>>,
     /// Własne oceny wysłane, bez echa serwera (cofane po `ECHO_TIMEOUT`).
     pending_votes: HashMap<String, PendingVote>,
+    /// Najstarsza wiadomość historii REST przed filtrem ignorowanych (czas, id): kursor starszej
+    /// historii, gdy cała strona pochodziła od ignorowanych i nic nie trafiło do bufora.
+    history_floor: Option<(DateTime<Utc>, String)>,
+    /// Najbliższe wygaśnięcie blokady; po nim bilans głosów jest przeliczany (`tick`).
+    next_block_expiry: Option<DateTime<Utc>>,
 }
 
 /// Własna ocena wysłana do serwera: wartość sprzed wysłania i chwila wysłania.
@@ -120,6 +125,8 @@ impl Channel {
             multiline: None,
             votes: HashMap::new(),
             pending_votes: HashMap::new(),
+            history_floor: None,
+            next_block_expiry: None,
         }
     }
 
@@ -149,13 +156,23 @@ impl Channel {
     }
 
     /// Po zmianie listy ignorowanych: usuwa ich wiadomości i cytaty z bufora, przelicza bilans głosów.
+    /// Jedno przejście po buforze; rewizja układu rośnie tylko przy faktycznej zmianie.
     fn on_blocks_changed(&mut self) {
         let now = Utc::now();
         let blocked = &self.blocked;
+        let votes = &self.votes;
         let mut hidden: Vec<String> = Vec::new();
         for m in self.timeline.iter_mut() {
             if hide_blocked(blocked, m, now) {
                 hidden.push(m.nick.to_lowercase());
+                continue;
+            }
+            if let Some(id) = m.id.as_deref() {
+                let score = score_of(votes, blocked, id, now);
+                if m.score != score {
+                    m.score = score;
+                    m.touch();
+                }
             }
         }
         hidden.sort();
@@ -163,9 +180,27 @@ impl Channel {
         for nick in hidden {
             self.timeline.remove_nick(&nick);
         }
-        let ids: Vec<String> = self.votes.keys().cloned().collect();
-        for id in ids {
-            self.refresh_score(&id);
+        self.next_block_expiry = self.blocked.next_expiry(now);
+    }
+
+    /// Zapamiętuje najstarszą pozycję strony historii REST (przed filtrem ignorowanych).
+    pub fn note_history(&mut self, items: &[HistoryItem]) {
+        for item in items {
+            if self.history_floor.as_ref().is_none_or(|(t, _)| item.created_at < *t) {
+                self.history_floor = Some((item.created_at, item.id.clone()));
+            }
+        }
+    }
+
+    /// Kursor starszej historii: najstarsza wiadomość bufora albo starsza od niej pozycja historii
+    /// odfiltrowana jako ignorowana (inaczej doczytywanie utknęłoby na takiej stronie).
+    pub fn older_cursor(&self) -> Option<String> {
+        let oldest = self.timeline.iter().find_map(|m| m.id.as_ref().map(|id| (m.time, id)));
+        match (oldest, &self.history_floor) {
+            (Some((t, id)), Some((floor_t, floor_id))) => Some(if floor_t < &t { floor_id } else { id }.clone()),
+            (Some((_, id)), None) => Some(id.clone()),
+            (None, Some((_, floor_id))) => Some(floor_id.clone()),
+            (None, None) => None,
         }
     }
 
@@ -461,6 +496,9 @@ impl Channel {
             }
         }
         self.outbox.expired(now);
+        if self.next_block_expiry.is_some_and(|t| Utc::now() >= t) {
+            self.on_blocks_changed();
+        }
         self.orphans.retain(|(t, _)| now.duration_since(*t) < ORPHAN_TTL);
         let expired: Vec<String> = self
             .pending_votes
@@ -497,13 +535,7 @@ impl Channel {
 
     /// Bilans netto w `Message::score` (`None`, gdy suma wynosi 0).
     fn refresh_score(&mut self, msgid: &str) {
-        // Głosy ignorowanych nie liczą się do bilansu (jak w kliencie WWW).
-        let now = Utc::now();
-        let sum: i32 = self
-            .votes
-            .get(msgid)
-            .map_or(0, |v| v.iter().filter(|(nick, _)| !self.blocked.is_blocked(nick, now)).map(|(_, v)| v).sum());
-        let score = (sum != 0).then_some(sum);
+        let score = score_of(&self.votes, &self.blocked, msgid, Utc::now());
         if let Some(m) = self.timeline.get_mut(msgid)
             && m.score != score
         {
@@ -564,6 +596,19 @@ fn hide_blocked(blocked: &BlockList, m: &mut Message, now: DateTime<Utc>) -> boo
         m.touch();
     }
     false
+}
+
+/// Bilans głosów wiadomości (`None`, gdy 0). Głosy ignorowanych nie liczą się (jak w kliencie WWW).
+fn score_of(
+    votes: &HashMap<String, BTreeMap<String, i32>>,
+    blocked: &BlockList,
+    msgid: &str,
+    now: DateTime<Utc>,
+) -> Option<i32> {
+    let sum: i32 = votes
+        .get(msgid)
+        .map_or(0, |v| v.iter().filter(|(nick, _)| !blocked.is_blocked(nick, now)).map(|(_, v)| v).sum());
+    (sum != 0).then_some(sum)
 }
 
 fn take_orphans(orphans: &mut Vec<(Instant, Orphan)>, msg: &mut Message) {
@@ -939,6 +984,55 @@ mod tests {
         assert_eq!(c.nicks_by_activity(), vec!["Ktos"], "Tab nie podpowiada ignorowanych");
         c.apply(&ServerEvent::Unblock("BloodDeath".into()), t0);
         assert_eq!(c.timeline.get("m1").unwrap().score, None);
+    }
+
+    fn history_item(id: &str, nick: &str, secs_ago: i64) -> HistoryItem {
+        HistoryItem {
+            id: id.into(),
+            is_notice: false,
+            text: "x".into(),
+            nick: Some(nick.into()),
+            user_id: None,
+            color: None,
+            user_status: String::new(),
+            created_at: Utc::now() - chrono::TimeDelta::seconds(secs_ago),
+            subscription: None,
+            gifter: None,
+            reply_to: None,
+            reply: None,
+            embeds: vec![],
+            attachments: vec![],
+            score: None,
+            votes: vec![],
+        }
+    }
+
+    #[test]
+    fn older_cursor_skips_pages_of_only_blocked() {
+        let mut c = chan();
+        c.apply(&ServerEvent::Blocks(vec![block("Spamer", None)]), Instant::now());
+        let page = vec![history_item("h1", "Ktos", 100), history_item("h2", "Ktos", 90)];
+        c.note_history(&page);
+        c.timeline.merge_history(c.without_blocked(page.iter().map(Message::from_history).collect()));
+        assert_eq!(c.older_cursor().as_deref(), Some("h1"));
+        // Starsza strona wyłącznie od ignorowanego: nic nie trafia do bufora, ale kursor idzie dalej.
+        let older = vec![history_item("s1", "Spamer", 300), history_item("s2", "Spamer", 200)];
+        c.note_history(&older);
+        assert_eq!(c.timeline.prepend_older(c.without_blocked(older.iter().map(Message::from_history).collect())), 0);
+        assert_eq!(c.older_cursor().as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn score_returns_after_block_expires() {
+        let mut c = chan();
+        let t0 = Instant::now();
+        c.apply(&ServerEvent::Message(line("m1", "Ktos", "tekst")), t0);
+        c.apply(&ServerEvent::Block(block("Zly", Some(Utc::now() + chrono::TimeDelta::milliseconds(50)))), t0);
+        c.apply(&ServerEvent::Vote { channel: "#pancernik".into(), msgid: "m1".into(), nick: "Zly".into(), vote: -1 }, t0);
+        assert_eq!(c.timeline.get("m1").unwrap().score, None);
+        std::thread::sleep(Duration::from_millis(80));
+        c.tick(Instant::now());
+        assert_eq!(c.timeline.get("m1").unwrap().score, Some(-1), "po wygaśnięciu głos znów się liczy");
     }
 
     #[test]

@@ -103,6 +103,7 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 | `/ignore nick [1h\|1d\|7d\|30d]`, `/unignore nick`, `/ignored` | lista ignorowanych (sekcja 6) |
 | `Esc` | anuluje przygotowywaną odpowiedź |
 | `Ctrl+C` lub `/quit` | wyjście z programu (`Ctrl+C` działa także w trybie wyboru i w podglądzie) |
+| `//tekst` | wysyła `/tekst`; nieznana komenda `/słowo` (np. literówka) nie idzie na kanał, tylko zostaje w polu |
 
 `AltGr` (na Windows zgłaszany jako `Ctrl+Alt`) wpisuje znaki, np. polskie litery, i nie jest traktowany jak skrót `Ctrl`; `Alt+znak` (na macOS Option jako Meta) nie wstawia znaku.
 
@@ -123,7 +124,7 @@ Wysyłanie ma ograniczenie tempa: minimum 300 ms między wiadomościami. Gdy pis
 - **Ignorowani:** serwer po zalogowaniu przysyła listę ignorowanych konta — tę samą, którą widzisz w przeglądarce w *Ustawienia → Lista zablokowanych*. Wiadomości tych osób nie pojawiają się na czacie (także w historii i w parzących), cytaty ich wiadomości znikają z odpowiedzi innych, ich wzmianki nie pipają, ich głosy nie liczą się do bilansu, a `Tab` ich nie podpowiada. Blokada z datą wygaśnięcia przestaje działać sama o tej porze.
   - `/ignore nick` — ignoruj na zawsze; `/ignore nick 1h` (albo `1d`, `7d`, `30d`) — na tyle czasu, jak w menu przeglądarki. Wiadomości znikają od razu, a lista na koncie zmienia się też w przeglądarce.
   - `/unignore nick` — przestań ignorować. Nowe wiadomości będą widoczne; wiadomości ukryte wcześniej nie wracają (celowo).
-  - `/ignored` (albo samo `/ignore`) — okno z listą i datą wygaśnięcia: `↑`/`↓` wybór, `Del` lub `u` przestań ignorować zaznaczoną osobę, `Esc`, `Enter` lub `q` zamyka.
+  - `/ignored` (albo samo `/ignore`) — okno z listą i datą wygaśnięcia: `↑`/`↓` (`k`/`j`) wybór, `Del` lub `u` przestań ignorować zaznaczoną osobę, `Esc`, `Enter` lub `q` zamyka. Komendy działają bez względu na wielkość liter (`/Ignore` też).
 
 ## 7. Przewijanie historii
 

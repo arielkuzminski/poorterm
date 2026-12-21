@@ -36,5 +36,8 @@ Użytkownik ma na koncie osobę na liście ignorowanych („Lista zablokowanych�
 ## Konsekwencje
 - Ułatwia: lista ignorowanych z przeglądarki działa w terminalu; można ją zmieniać bez przeglądarki.
 - Świadomie: po `/unignore` (albo wygaśnięciu) wcześniej ukryte wiadomości i wycięte cytaty nie wracają do bufora — użytkownik uznał to za pożądane (2026-12-21). Mogą wrócić dopiero przy ponownym pobraniu historii (zmiana kanału, ponowne połączenie).
-- Ryzyko: jeśli cała doczytana strona starszej historii pochodzi od ignorowanych, licznik dodanych wynosi 0 i poorterm uzna to za początek historii (kursor bierze się z najstarszej widocznej wiadomości).
+- Starsza historia: kursor doczytywania to najstarsza pozycja strony REST *przed* filtrem (`Channel::note_history`, `older_cursor`), więc strona złożona wyłącznie z wiadomości ignorowanych nie zatrzymuje doczytywania (komunikat w pasku stanu prosi o dalsze przewijanie).
+- Po wygaśnięciu blokady `Channel::tick` przelicza bilans głosów (głosy tej osoby znów się liczą); wiadomości ukryte wcześniej nie wracają.
+- Usunięcie wiadomości ignorowanego nie przerzuca przewiniętego widoku na dół: kotwica i zaznaczenie przechodzą na najbliższą zachowaną wiadomość (dotyczy też `CLEAR` i `CLEARMESSAGE`).
+- Bezpieczeństwo komend (po przeglądzie kodu): nazwy komend porównujemy bez wielkości liter, a wiersz `/słowo` spoza listy (`/quit`, `/hot`, `/join`, `/ignore`, `/ignored`, `/unignore`) zostaje w polu z komunikatem „nieznana komenda” — literówka w `/ignore` nie zdradzi na kanale, kogo ignorujesz. Tekst zaczynający się od `/` wysyła się jako `//tekst`; `/r/polska` i podobne (z drugim `/`) idą bez zmian. W oknie listy litery działają tylko bez `Ctrl`/`Alt` (`Ctrl+U` nie zdejmuje ignora).
 - Potwierdzone na żywo (2026-12-21): ignorowanie z przeglądarki działa od razu w poorterm, a `/ignore` i `/unignore` z poorterm działają.

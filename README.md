@@ -6,7 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-%E2%89%A5%201.88-dea584?logo=rust&logoColor=white)](Cargo.toml)
 [![Edycja](https://img.shields.io/badge/edycja-2024-orange)](Cargo.toml)
-[![Testy](https://img.shields.io/badge/testy-384%20przechodzi-brightgreen)](#-rozwój)
+[![Testy](https://img.shields.io/badge/testy-390%20przechodzi-brightgreen)](#-rozwój)
 [![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
 [![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
 [![Wydanie](https://img.shields.io/github/v/release/arielkuzminski/poorterm?include_prereleases&label=wydanie)](https://github.com/arielkuzminski/poorterm/releases)
@@ -46,8 +46,8 @@
 
 | | |
 |---|---|
-| **~16,6 tys.** | wierszy kodu Rust |
-| **384** | testów jednostkowych |
+| **~16,9 tys.** | wierszy kodu Rust |
+| **390** | testów jednostkowych |
 | **17** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
 | **16** | notatek badawczych ([research](docs/research/README.md)) |
 | **3** | systemy: macOS, Linux, WSL2/Windows |
@@ -150,11 +150,12 @@ Pliki programu:
 **Ignorowani**
 
 - Lista ignorowanych przychodzi z konta (ta sama, co „Lista zablokowanych” w przeglądarce). Wiadomości tych osób są ukryte na żywo, w historii i w parzących, cytaty ich wiadomości znikają z odpowiedzi, a ich wzmianki nie pipają.
-- `/ignore nick [1h|1d|7d|30d]` dodaje (bez czasu — na zawsze) · `/unignore nick` usuwa · `/ignored` (albo samo `/ignore`) otwiera okno z listą i datą wygaśnięcia: `↑`/`↓` wybór, `Del`/`u` przestań ignorować, `Esc` zamknij.
+- `/ignore nick [1h|1d|7d|30d]` dodaje (bez czasu — na zawsze) · `/unignore nick` usuwa · `/ignored` (albo samo `/ignore`) otwiera okno z listą i datą wygaśnięcia: `↑`/`↓` (`k`/`j`) wybór, `Del`/`u` przestań ignorować, `Esc`/`Enter`/`q` zamknij.
 
 **Wpisywanie**
 
 - `Enter` wyślij · `Ctrl+W` usuń słowo · `Ctrl+A` / `Ctrl+E` początek / koniec linii · `/quit` lub `Ctrl+C` wyjście (`Ctrl+C` działa we wszystkich trybach).
+- Komendy działają bez względu na wielkość liter. Nieznana komenda (np. literówka `/ignroe`) nie idzie na kanał, tylko zostaje w polu z komunikatem; tekst zaczynający się od `/` wyślesz jako `//tekst`.
 - `Tab` / `Shift+Tab` dopełnia nicki i emotki. Przy kilku dopasowaniach otwiera listę: `↑`/`↓` lub `Tab` wybiera, `Enter` wstawia, `Esc` zamyka.
 - `←` w pustym polu odpowiedzi wraca do zaznaczenia tej wiadomości.
 - Wiadomość > 400 B idzie jako `BATCH multiline`, o ile serwer uzgodnił ten cap; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejka jest obcinana do 4096 B.
