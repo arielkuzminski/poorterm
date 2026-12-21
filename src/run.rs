@@ -1109,6 +1109,23 @@ fn is_iterm2() -> bool {
         || std::env::var("LC_TERMINAL").is_ok_and(|v| v.contains("iTerm"))
 }
 
+/// Czy działamy w terminalu aplikacji Orca (xterm.js z dodatkiem obrazków, research 17).
+fn is_orca() -> bool {
+    std::env::var("TERM_PROGRAM").is_ok_and(|v| v == "Orca")
+}
+
+/// Nadpróbkowanie obrazków Kitty w Orce: Orca podaje komórkę w pikselach CSS (bez skalowania
+/// ekranu), a obrazek Kitty wpasowuje w komórki, więc gęstsza bitmapa daje ostre emotki
+/// przy skalowaniu ekranu do 200% (ADR-0018).
+const ORCA_OVERSAMPLE: u16 = 2;
+
+/// Komórka dla Kitty w Orce (ADR-0018): `Some`, gdy w Orce rysujemy Kittym — w trybie `auto`
+/// albo przy `--protocol=kitty`. Jawny Sixel, iTerm2 i półbloki zostają bez zmian (`None`).
+fn orca_kitty_cell(orca: bool, mode: ImageProtocol, current: ProtocolType, cell: (u16, u16)) -> Option<(u16, u16)> {
+    let kitty = mode == ImageProtocol::Auto || current == ProtocolType::Kitty;
+    (orca && kitty).then(|| (cell.0.saturating_mul(ORCA_OVERSAMPLE), cell.1.saturating_mul(ORCA_OVERSAMPLE)))
+}
+
 /// Parsuje odpowiedź iTerm2 `\x1b]1337;ReportCellSize=<h>;<w>[;<scale>]\x1b\\` (lub `\x07`)
 /// i przelicza punkty logiczne na fizyczne piksele (`width*scale`, `height*scale`),
 /// ponieważ `OSC 1337 width=Npx;height=Mpx` w iTerm2 używa pikseli fizycznych (Retina = 2×).
@@ -1299,6 +1316,18 @@ fn build_picker(mode: ImageProtocol) -> Picker {
         ImageProtocol::Sixel => picker.set_protocol_type(ProtocolType::Sixel),
         ImageProtocol::Halfblocks => picker.set_protocol_type(ProtocolType::Halfblocks),
     }
+    // Orca: Sixel rysuje piksele obrazka jako piksele ekranu (przy 150% emotki wychodzą o połowę
+    // za małe), a Kitty skaluje do komórek. Kitty nie zawsze przechodzi sondę przez ConPTY,
+    // więc w trybie `auto` wybieramy go sami i wysyłamy w podwójnej gęstości.
+    let cell = picker.font_size();
+    if stdio_ok
+        && let Some((w, h)) = orca_kitty_cell(is_orca(), mode, picker.protocol_type(), (cell.width, cell.height))
+    {
+        #[allow(deprecated)]
+        let mut scaled = Picker::from_fontsize(FontSize::new(w, h));
+        scaled.set_protocol_type(ProtocolType::Kitty);
+        return scaled;
+    }
     if stdio_ok
         && picker.protocol_type() == ProtocolType::Iterm2
         && iterm2
@@ -1331,6 +1360,18 @@ mod tests {
         ) -> Result<crate::net::HttpResponse, NetError> {
             panic!("awaria");
         }
+    }
+
+    #[test]
+    fn orca_uses_oversampled_kitty() {
+        // Komórka z sondy w Orce przy skalowaniu 150% (research 17).
+        let cell = (7, 16);
+        assert_eq!(orca_kitty_cell(true, ImageProtocol::Auto, ProtocolType::Sixel, cell), Some((14, 32)));
+        assert_eq!(orca_kitty_cell(true, ImageProtocol::Kitty, ProtocolType::Kitty, cell), Some((14, 32)));
+        assert_eq!(orca_kitty_cell(true, ImageProtocol::Sixel, ProtocolType::Sixel, cell), None, "jawny Sixel bez zmian");
+        assert_eq!(orca_kitty_cell(true, ImageProtocol::Halfblocks, ProtocolType::Halfblocks, cell), None);
+        assert_eq!(orca_kitty_cell(false, ImageProtocol::Auto, ProtocolType::Sixel, cell), None, "poza Orcą bez zmian");
+        assert_eq!(orca_kitty_cell(true, ImageProtocol::Auto, ProtocolType::Sixel, (u16::MAX, 1)), Some((u16::MAX, 2)));
     }
 
     #[test]

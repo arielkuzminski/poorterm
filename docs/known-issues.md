@@ -45,6 +45,11 @@ Uwagi z testów na żywo. Historię zmian trzyma git. Funkcje implementujemy dop
 - **Klikalne wielowierszowe linki (OSC 8):** zawinięte adresy wysyłają sekwencje OSC 8 ze wspólnym `id` ([ADR-0015](adr/0015-osc8-hyperlinks.md), *Accepted*), a adresy przekraczające limit `2048 B` są po cichu pomijane w OSC 8 (pozostają otwieralne przez `o` / `1`–`9`). Wymaga potwierdzenia na żywo w Konsole na Fedorze (w profilu Konsole musi być włączone *Zezwalaj na sekwencje ucieczki dla łączy* / `AllowEscapedLinks=true`) oraz w `Terminal.app` (brak wsparcia OSC 8 — oczekiwane ignorowanie sekwencji).
 - **Klawisze:** `Alt+↑` i `Ctrl+↑` mogą być przechwytywane przez skróty KWin/KDE; `↑` i `j`/`k` działają.
 
+### Orca (Windows) — małe emotki, naprawione
+- **Było:** emotki o połowę za niskie (Sixel), a z `--protocol=kitty` rozmyte. Orca podaje komórkę w pikselach CSS (7×16 przy skalowaniu 150%), a poorterm skalował do niej bitmapy ([research 17](research/17-orca-terminal-images.md)).
+- **Stan:** w Orce tryb `auto` wybiera Kitty z bitmapami 2× gęstszymi ([ADR-0018](adr/0018-orca-oversampled-kitty.md), *Accepted*); potwierdzone na żywo 2026-12-21 (ostre emotki pełnej wysokości).
+- **Do obserwacji:** długie animacje i miniatury (4× więcej pikseli, wcześniejsze przejście na pierwszą klatkę), skalowanie ekranu powyżej 200%, Orca na macOS/Linuksie.
+
 ### Niezweryfikowane terminale i platformy
 - Na żywo sprawdzono tylko iTerm2 i Terminal.app (macOS) — to deklaracja autora PR z [ADR-0007](adr/0007-cross-platform-macos-linux.md) i [ADR-0008](adr/0008-animations.md); poprawki po code review nie były ponownie sprawdzane na żywo na macOS ani w iTerm2.
 - Kod `cfg(unix)` (m.in. odczyt odpowiedzi terminala przez `libc::poll`, prawa `0600`) zbudowano i przetestowano na Linuksie (WSL Ubuntu-24.04, Rust 1.100.1: 313 testów, `clippy` bez ostrzeżeń); na Windowsie przechodzi 310 testów. Stan z 2026-12-12 (Fedora, Linux): 338 testów przechodzi.

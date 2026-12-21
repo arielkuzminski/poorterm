@@ -48,8 +48,8 @@
 |---|---|
 | **~16,9 tys.** | wierszy kodu Rust |
 | **390** | testów jednostkowych |
-| **17** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
-| **16** | notatek badawczych ([research](docs/research/README.md)) |
+| **18** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
+| **17** | notatek badawczych ([research](docs/research/README.md)) |
 | **3** | systemy: macOS, Linux, WSL2/Windows |
 | **4** | protokoły grafiki: Kitty, iTerm2, Sixel, półbloki |
 
@@ -66,6 +66,7 @@
 | Terminal.app | półbloki | ✅ |
 | Kitty, Ghostty, WezTerm | Kitty | ⚠️ tylko z analizy kodu |
 | foot, Windows Terminal | Sixel | ⚠️ tylko z analizy kodu |
+| Orca (Windows) | Kitty, bitmapy 2× gęstsze ([ADR-0018](docs/adr/0018-orca-oversampled-kitty.md)) | ✅ |
 
 Zgłoszenia z innych terminali są mile widziane (podaj nazwę terminala i `--protocol`).
 
@@ -215,7 +216,7 @@ Szczegóły: [mapa drogowa](docs/roadmap.md) i [znane problemy](docs/known-issue
 | [Architektura](docs/architecture.md) | warstwy klienta |
 | [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
 | [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo i świadome ograniczenia |
-| [ADR](docs/adr/) | zapis decyzji architektonicznych (17 sztuk) |
+| [ADR](docs/adr/) | zapis decyzji architektonicznych (18 sztuk) |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
 | [Wygląd klienta WWW](docs/ui-reference.md) | wzór interfejsu |
 | [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |
