@@ -22,6 +22,7 @@ Statusy: `szkielet` → `w toku` → `zakończony`.
 | 13 | [Grafika i emotki w Konsole (Fedora)](13-konsole-graphics.md) | zakończony | M2 | 0003, 0014 (Accepted) |
 | 14 | [Klikalne wielowierszowe linki (OSC 8)](14-osc8-hyperlinks.md) | zakończony | M4 | 0015 (Accepted) |
 | 15 | [Wskaźnik pozycji i powrót na najnowsze (`←←`)](15-scroll-position-and-jump-to-latest.md) | zakończony | M1 | 0016 (Accepted) |
+| 16 | [Lista ignorowanych](16-ignore-list.md) | zakończony | M5 | 0017 (Accepted) |
 
 ## Wspólne narzędzia badawcze
 | Narzędzie | Do czego | Uruchomienie |

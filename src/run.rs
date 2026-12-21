@@ -459,13 +459,12 @@ fn handle_action(
                 app.status = format!("nie udało się uruchomić odtwarzacza „{program}”: {e}");
             }
         }
-        Action::LoadOlder => match (&ctx.token, app.channel.timeline.oldest_id(), app.channel.id) {
+        Action::LoadOlder => match (&ctx.token, app.channel.older_cursor(), app.channel.id) {
             (Some(token), Some(before), Some(id)) => {
                 app.older_loading = true;
                 let http = Arc::clone(&ctx.http);
                 let tx = ctx.tx.clone();
                 let token = SecretString::from(token.expose_secret().to_string());
-                let before = before.to_string();
                 let for_channel = app.channel.name.clone();
                 thread::spawn(move || load_older_job(http.as_ref(), id, &before, token.expose_secret(), &tx, for_channel));
             }
@@ -550,6 +549,7 @@ fn handle_net(net: NetEvent, app: &mut App, ctx: &mut Ctx, now: Instant) {
         }
         NetEvent::Server(ev) => {
             if let (ServerEvent::Message(line), Some(pip)) = (&ev, ctx.pip.as_mut())
+                && !app.channel.is_blocked(&line.nick)
                 && sound::is_pip_event(line, &app.channel.my_nick, chrono::Utc::now())
             {
                 pip.ring(now);
@@ -619,6 +619,8 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
                 Ok(items) => {
                     let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
                     if let Some(ch) = channel_mut(app, &for_channel) {
+                        ch.note_history(&items);
+                        let messages = ch.without_blocked(messages);
                         ch.timeline.merge_history(messages);
                         ch.apply_history_votes(&items);
                     }
@@ -636,13 +638,23 @@ fn handle_data(data: DataEvent, app: &mut App, ctx: &mut Ctx) -> bool {
             match result {
                 Ok(items) => {
                     let messages: Vec<Message> = items.iter().map(Message::from_history).collect();
-                    let added = channel_mut(app, &for_channel).map(|ch| {
+                    let outcome = channel_mut(app, &for_channel).map(|ch| {
+                        ch.note_history(&items);
+                        let messages = ch.without_blocked(messages);
+                        let visible = messages.len();
                         let n = ch.timeline.prepend_older(messages);
                         ch.apply_history_votes(&items);
-                        n
+                        (visible, n)
                     });
-                    if active && added == Some(0) {
-                        app.status = String::from("to już początek historii (lub limit bufora)");
+                    if active {
+                        match outcome {
+                            _ if items.is_empty() => app.status = String::from("to już początek historii"),
+                            Some((0, _)) => {
+                                app.status = String::from("starsza strona zawierała tylko wiadomości ignorowanych — przewiń wyżej, by doczytać dalej");
+                            }
+                            Some((_, 0)) => app.status = String::from("to już początek historii (lub limit bufora)"),
+                            _ => {}
+                        }
                     }
                 }
                 Err(e) if active => app.status = format!("starsza historia: {e}"),

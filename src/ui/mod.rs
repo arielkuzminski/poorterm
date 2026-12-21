@@ -13,7 +13,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
 
@@ -111,6 +111,12 @@ pub fn draw(
             overlays.push(rect);
         }
     }
+    if let Mode::Ignored { idx } = app.mode {
+        let entries = app.ignored_entries();
+        if let Some(rect) = render_ignored_popup(frame, chat, &entries, idx) {
+            overlays.push(rect);
+        }
+    }
     if !overlays.is_empty() {
         links.retain(|l| !overlays.iter().any(|r| link_overlaps_rect(l, *r)));
     }
@@ -191,6 +197,52 @@ fn render_channel_picker(
                     Style::default()
                 };
                 Line::from(format!("{mark}{name}")).style(style)
+            })
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(lines), list);
+    Some(rect)
+}
+
+/// Okno listy ignorowanych (ADR-0017): nick i wygaśnięcie w kolumnach, zaznaczenie jak w oknie kanałów.
+fn render_ignored_popup(frame: &mut Frame, area: Rect, entries: &[(String, String)], idx: usize) -> Option<Rect> {
+    const TITLE: &str = " Ignorowani · Del/u usuń · Esc zamknij ";
+    let name_width = entries.iter().map(|(n, _)| UnicodeWidthStr::width(n.as_str())).max().unwrap_or(0);
+    let expiry_width = entries.iter().map(|(_, e)| UnicodeWidthStr::width(e.as_str())).max().unwrap_or(0);
+    let content = (name_width + expiry_width + 5).max(UnicodeWidthStr::width(TITLE) + 2).max(44);
+    let width = area.width.min(u16::try_from(content).unwrap_or(u16::MAX));
+    let rows = entries.len().clamp(1, POPUP_MAX_ROWS);
+    let height = area.height.min(u16::try_from(rows).unwrap_or(1) + 2);
+    if width < 4 || height < 3 {
+        return None;
+    }
+    let rect = Rect::new(area.x + (area.width - width) / 2, area.y + 1.min(area.height - height), width, height);
+    let block = Block::bordered().title(TITLE);
+    let list = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    let idx = idx.min(entries.len().saturating_sub(1));
+    let first = if idx < list.height as usize { 0 } else { idx + 1 - list.height as usize };
+    let lines: Vec<Line> = if entries.is_empty() {
+        vec![Line::from(" lista jest pusta — /ignore nick [1h|1d|7d|30d] dodaje")]
+    } else {
+        entries
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(list.height as usize)
+            .map(|(i, (name, expiry))| {
+                let pad = name_width.saturating_sub(UnicodeWidthStr::width(name.as_str()));
+                let style = if i == idx {
+                    Style::default().bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                Line::from(vec![
+                    Span::raw(format!(" {name}{}   ", " ".repeat(pad))),
+                    Span::styled(expiry.clone(), if i == idx { style } else { Style::default().fg(Color::Gray) }),
+                ])
+                .style(style)
             })
             .collect()
     };
@@ -597,5 +649,41 @@ mod tests {
             .unwrap();
         let text = buf_text(narrow.backend().buffer());
         assert!(text.contains("←←") && !text.contains("na dół"), "{text}");
+    }
+
+    #[test]
+    fn ignored_window_shows_full_names_and_expiry() {
+        use crate::poorchat::decoder::{BlockEntry, ServerEvent};
+        let opts = LayoutOpts { width: 70, font: (8, 16), images: false, emotes_as_images: false };
+        let mut app = App::new(Channel::new("#pancernik3".into()), opts);
+        let soon = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        app.channel.apply(
+            &ServerEvent::Blocks(vec![
+                BlockEntry { name: "Masta_czarny".into(), expires_at: Some(soon) },
+                BlockEntry { name: "FxK".into(), expires_at: Some(soon) },
+                BlockEntry { name: "BloodDeath".into(), expires_at: None },
+            ]),
+            std::time::Instant::now(),
+        );
+        app.mode = Mode::Ignored { idx: 0 };
+        let mut images = ImageStore::new(1024);
+        let mut term = Terminal::new(TestBackend::new(70, 12)).unwrap();
+        term.draw(|f| {
+            draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
+        let text = buf_text(term.backend().buffer());
+        assert!(text.contains("Ignorowani"), "{text}");
+        assert!(text.contains("BloodDeath") && text.contains("na zawsze"), "{text}");
+        assert!(text.contains("FxK") && text.contains("Masta_czarny"), "{text}");
+        assert_eq!(text.matches("do ").count(), 2, "{text}");
+
+        // Pusta lista i bardzo małe okno: bez paniki.
+        app.channel.apply(&ServerEvent::Blocks(Vec::new()), std::time::Instant::now());
+        let mut tiny = Terminal::new(TestBackend::new(10, 4)).unwrap();
+        tiny.draw(|f| {
+            draw(f, &mut app, &mut images, None, Duration::ZERO);
+        })
+        .unwrap();
     }
 }

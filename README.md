@@ -6,7 +6,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-%E2%89%A5%201.88-dea584?logo=rust&logoColor=white)](Cargo.toml)
 [![Edycja](https://img.shields.io/badge/edycja-2024-orange)](Cargo.toml)
-[![Testy](https://img.shields.io/badge/testy-369%20przechodzi-brightgreen)](#-rozwój)
+[![Testy](https://img.shields.io/badge/testy-390%20przechodzi-brightgreen)](#-rozwój)
 [![TUI](https://img.shields.io/badge/TUI-ratatui%200.30-7ee0c3)](https://ratatui.rs)
 [![Platformy](https://img.shields.io/badge/platformy-macOS%20%C2%B7%20Linux%20%C2%B7%20WSL2-blue)](#-wymagania)
 [![Wydanie](https://img.shields.io/github/v/release/arielkuzminski/poorterm?include_prereleases&label=wydanie)](https://github.com/arielkuzminski/poorterm/releases)
@@ -38,6 +38,7 @@
 | 🏷️ **Odznaki i kolory** | rangi, kolory nicków (zbyt ciemne są rozjaśniane), formatowanie IRC, spoilery |
 | 🔗 **Linki i wideo** | otwieranie w przeglądarce (`o`) lub zewnętrznym odtwarzaczu (`p`, np. `mpv`) |
 | 📜 **Historia** | przewijanie i doczytywanie starszych wiadomości z REST |
+| 🙈 **Ignorowani** | lista ignorowanych z konta (ta sama co w przeglądarce, z wygaśnięciem) ukrywa ich wiadomości na żywo, w historii i w parzących; `/ignore`, `/unignore`, `/ignored` |
 | 🔥 **Parzące 24h** | przeglądanie najwyżej ocenianych wiadomości z ostatnich 24h (`/hot`, `Ctrl+T`) ze stronicowaniem |
 | 🔒 **Bezpieczeństwo** | token z prawami `600`, maskowany log IRC, obrazki wyłącznie z `*.poorchat.net` |
 
@@ -45,10 +46,10 @@
 
 | | |
 |---|---|
-| **~15,9 tys.** | wierszy kodu Rust |
-| **369** | testów jednostkowych |
-| **16** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
-| **15** | notatek badawczych ([research](docs/research/README.md)) |
+| **~16,9 tys.** | wierszy kodu Rust |
+| **390** | testów jednostkowych |
+| **17** | zapisanych decyzji architektonicznych ([ADR](docs/adr/)) |
+| **16** | notatek badawczych ([research](docs/research/README.md)) |
 | **3** | systemy: macOS, Linux, WSL2/Windows |
 | **4** | protokoły grafiki: Kitty, iTerm2, Sixel, półbloki |
 
@@ -146,9 +147,15 @@ Pliki programu:
 - `Ctrl+G` (zmienisz w `picker_key`) otwiera okno kanałów: wpisz filtr, `↑`/`↓` wybór, `Enter` przejdź, `Esc` zamknij.
 - `/join #kanał` przechodzi na kanał od razu (bez `#` też działa); samo `/join` otwiera okno. Przejście opuszcza poprzedni kanał (`PART`), a jego bufor zostaje w pamięci.
 
+**Ignorowani**
+
+- Lista ignorowanych przychodzi z konta (ta sama, co „Lista zablokowanych” w przeglądarce). Wiadomości tych osób są ukryte na żywo, w historii i w parzących, cytaty ich wiadomości znikają z odpowiedzi, a ich wzmianki nie pipają.
+- `/ignore nick [1h|1d|7d|30d]` dodaje (bez czasu — na zawsze) · `/unignore nick` usuwa · `/ignored` (albo samo `/ignore`) otwiera okno z listą i datą wygaśnięcia: `↑`/`↓` (`k`/`j`) wybór, `Del`/`u` przestań ignorować, `Esc`/`Enter`/`q` zamknij.
+
 **Wpisywanie**
 
 - `Enter` wyślij · `Ctrl+W` usuń słowo · `Ctrl+A` / `Ctrl+E` początek / koniec linii · `/quit` lub `Ctrl+C` wyjście (`Ctrl+C` działa we wszystkich trybach).
+- Komendy działają bez względu na wielkość liter. Nieznana komenda (np. literówka `/ignroe`) nie idzie na kanał, tylko zostaje w polu z komunikatem; tekst zaczynający się od `/` wyślesz jako `//tekst`.
 - `Tab` / `Shift+Tab` dopełnia nicki i emotki. Przy kilku dopasowaniach otwiera listę: `↑`/`↓` lub `Tab` wybiera, `Enter` wstawia, `Esc` zamyka.
 - `←` w pustym polu odpowiedzi wraca do zaznaczenia tej wiadomości.
 - Wiadomość > 400 B idzie jako `BATCH multiline`, o ile serwer uzgodnił ten cap; inaczej jest obcinana do jednej linii (komunikat w pasku stanu). Wklejka jest obcinana do 4096 B.
@@ -208,7 +215,7 @@ Szczegóły: [mapa drogowa](docs/roadmap.md) i [znane problemy](docs/known-issue
 | [Architektura](docs/architecture.md) | warstwy klienta |
 | [Mapa drogowa](docs/roadmap.md) | etapy M0–M5 z kryteriami „gotowe” |
 | [Znane problemy](docs/known-issues.md) | uwagi z testów na żywo i świadome ograniczenia |
-| [ADR](docs/adr/) | zapis decyzji architektonicznych (16 sztuk) |
+| [ADR](docs/adr/) | zapis decyzji architektonicznych (17 sztuk) |
 | [Research](docs/research/README.md) | notatki badawcze, po jednej na funkcję |
 | [Wygląd klienta WWW](docs/ui-reference.md) | wzór interfejsu |
 | [Zadania dla użytkownika](docs/user-todo.md) | co trzeba dostarczyć, żeby ruszyć dalej |

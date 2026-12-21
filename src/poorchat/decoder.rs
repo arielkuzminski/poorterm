@@ -2,6 +2,7 @@
 
 use std::{collections::{HashMap, VecDeque}, time::{Duration, Instant}};
 
+use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
 
 use super::tags::{
@@ -48,10 +49,51 @@ pub enum ServerEvent {
     ClearUser { channel: String, nick: String },
     Emoticon { channel: String, action: String, emote: EmoteDef },
     Settings(Value),
-    Blocks(Vec<String>),
+    /// Pełna lista ignorowanych konta (`BLOCKS :<json>`), wysyłana po zalogowaniu.
+    Blocks(Vec<BlockEntry>),
+    /// Dodanie do ignorowanych (`BLOCK <nick> [wygaśnięcie]`).
+    Block(BlockEntry),
+    /// Usunięcie z ignorowanych (`UNBLOCK <nick>`).
+    Unblock(String),
     Ping(String),
     Error(String),
     Other(RawMessage),
+}
+
+/// Pozycja listy ignorowanych: nick i chwila wygaśnięcia (`None` = na zawsze).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockEntry {
+    pub name: String,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// Sekundy uniksowe z liczby albo ciągu cyfr; `0`, `null` i błędne wartości = brak wygaśnięcia.
+fn block_expiry(v: &Value) -> Option<DateTime<Utc>> {
+    let secs = match v {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }?;
+    (secs > 0).then(|| Utc.timestamp_opt(secs, 0).single()).flatten()
+}
+
+/// `BLOCKS :[{"name": "Nick", "expires_at": 1798111274}, …]` (research 16). Pozycje bez nicka są pomijane.
+fn parse_blocks(raw: &str) -> Option<Vec<BlockEntry>> {
+    let Value::Array(items) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .filter_map(|item| {
+                let name = item.get("name")?.as_str()?.trim();
+                (!name.is_empty()).then(|| BlockEntry {
+                    name: name.to_string(),
+                    expires_at: item.get("expires_at").and_then(block_expiry),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Otwarty `BATCH +ref multiline`: linia otwierająca i dotychczasowy tekst.
@@ -167,7 +209,21 @@ impl Decoder {
                 Some(v) => ServerEvent::Settings(v),
                 None => ServerEvent::Other(msg),
             }),
-            "BLOCKS" => one(ServerEvent::Blocks(msg.params.last().map(|p| p.split(',').map(str::to_string).collect()).unwrap_or_default())),
+            "BLOCKS" => one(match msg.params.last().and_then(|p| parse_blocks(p)) {
+                Some(list) => ServerEvent::Blocks(list),
+                None => ServerEvent::Other(msg),
+            }),
+            "BLOCK" => one(match msg.params.first().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                Some(name) => ServerEvent::Block(BlockEntry {
+                    name: name.to_string(),
+                    expires_at: msg.params.get(1).and_then(|e| block_expiry(&Value::String(e.clone()))),
+                }),
+                None => ServerEvent::Other(msg),
+            }),
+            "UNBLOCK" => one(match msg.params.first().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                Some(name) => ServerEvent::Unblock(name.to_string()),
+                None => ServerEvent::Other(msg),
+            }),
             "PING" => one(ServerEvent::Ping(msg.params.last().cloned().unwrap_or_default())),
             "001" => one(ServerEvent::Welcome),
             "ERROR" => one(ServerEvent::Error(msg.params.last().cloned().unwrap_or_default())),
@@ -403,6 +459,44 @@ mod tests {
             .filter_map(|l| parse_line(l))
             .flat_map(|m| dec.feed(m))
             .collect()
+    }
+
+    #[test]
+    fn blocks_json_from_live_server() {
+        // Ramka z podsłuchu 2026-12-21 (research 16).
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            r#":Wotan91!Wotan91@Wotan91.poorchat.net BLOCKS :[{"name": "BloodDeath", "expires_at": 1798111274}, {"name": "Spamer", "expires_at": null}]"#,
+        ]);
+        let ServerEvent::Blocks(list) = &events[0] else { panic!("{events:?}") };
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "BloodDeath");
+        assert_eq!(list[0].expires_at.map(|t| t.timestamp()), Some(1_798_111_274));
+        assert_eq!(list[1], BlockEntry { name: "Spamer".into(), expires_at: None });
+    }
+
+    #[test]
+    fn blocks_empty_and_invalid() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[":me!u@h BLOCKS :[]", ":me!u@h BLOCKS :nie-json"]);
+        assert_eq!(events[0], ServerEvent::Blocks(Vec::new()));
+        assert!(matches!(events[1], ServerEvent::Other(_)), "{events:?}");
+    }
+
+    #[test]
+    fn block_and_unblock_live() {
+        let mut dec = Decoder::new();
+        let events = feed_all(&mut dec, &[
+            ":me!u@h BLOCK Natręt 1798111274",
+            ":me!u@h BLOCK Natręt",
+            ":me!u@h UNBLOCK Natręt",
+            ":me!u@h BLOCK",
+        ]);
+        let ServerEvent::Block(b) = &events[0] else { panic!("{events:?}") };
+        assert_eq!((b.name.as_str(), b.expires_at.map(|t| t.timestamp())), ("Natręt", Some(1_798_111_274)));
+        assert_eq!(events[1], ServerEvent::Block(BlockEntry { name: "Natręt".into(), expires_at: None }));
+        assert_eq!(events[2], ServerEvent::Unblock("Natręt".into()));
+        assert!(matches!(events[3], ServerEvent::Other(_)));
     }
 
     #[test]

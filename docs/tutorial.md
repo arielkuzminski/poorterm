@@ -21,7 +21,8 @@ Działa:
 - przełączanie kanałów bez restartu: okno kanałów (`Ctrl+G`), komenda `/join`, zapamiętywanie kanałów między sesjami (sekcja 5),
 - pipnięcie przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej (sekcja 6; wyłączysz przez `sound = false`),
 - listę podpowiedzi nicków i emotek przy `Tab` (sekcja 4),
-- ocenianie wiadomości (`+` / `-` w trybie wyboru) z bilansem głosów przy nicku.
+- ocenianie wiadomości (`+` / `-` w trybie wyboru) z bilansem głosów przy nicku,
+- lista ignorowanych z konta: ich wiadomości są ukryte, a `/ignore`, `/unignore` i `/ignored` zmieniają i pokazują listę (sekcja 6).
 
 Nie działa jeszcze (zaplanowane na M5):
 
@@ -99,8 +100,10 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 | `←←` (dwa razy szybko) w pustym polu | wraca na najnowsze wiadomości (sekcja 7) |
 | `Ctrl+G` | okno kanałów (sekcja 5) |
 | `Ctrl+T` lub `/hot` | widok parzących wiadomości z ostatnich 24h (sekcja 9) |
+| `/ignore nick [1h\|1d\|7d\|30d]`, `/unignore nick`, `/ignored` | lista ignorowanych (sekcja 6) |
 | `Esc` | anuluje przygotowywaną odpowiedź |
 | `Ctrl+C` lub `/quit` | wyjście z programu (`Ctrl+C` działa także w trybie wyboru i w podglądzie) |
+| `//tekst` | wysyła `/tekst`; nieznana komenda `/słowo` (np. literówka) nie idzie na kanał, tylko zostaje w polu |
 
 `AltGr` (na Windows zgłaszany jako `Ctrl+Alt`) wpisuje znaki, np. polskie litery, i nie jest traktowany jak skrót `Ctrl`; `Alt+znak` (na macOS Option jako Meta) nie wstawia znaku.
 
@@ -118,6 +121,10 @@ Wysyłanie ma ograniczenie tempa: minimum 300 ms między wiadomościami. Gdy pis
 - **Twoje wiadomości:** nick jest **podkreślony** (a w kolejnych wiadomościach z rzędu podkreślony jest znak `›`).
 - **Wiadomości skierowane do Ciebie:** gdy ktoś wymieni Twój nick (bez względu na wielkość liter, z granicami słowa, np. `@Nick`, `nick:`) albo odpowie na Twoją wiadomość, cały wiersz dostaje delikatne ciepłe tło. Zaznaczenie w trybie wyboru (`DarkGray`) i spoilery zachowują czytelność.
 - **Dźwięk:** przy wzmiance, odpowiedzi do Ciebie i wiadomości prywatnej klient pipa (krótki syntetyczny ton, minimum 300 ms odstępu). Własne wiadomości i zwykły ruch nie pipczą. Odtwarzacze: `afplay` (macOS), `pw-play` / `paplay` / `aplay` (Linux), `powershell.exe` z `SoundPlayer` (Windows); bez nich, czyli zwykle także w WSL2, sygnałem jest BEL terminala. Wyciszenie: `sound = false`. Na żywo potwierdzono dźwięk przy wzmiance na Windowsie (2026-12-16); wiadomości prywatnej jeszcze nie sprawdzono.
+- **Ignorowani:** serwer po zalogowaniu przysyła listę ignorowanych konta — tę samą, którą widzisz w przeglądarce w *Ustawienia → Lista zablokowanych*. Wiadomości tych osób nie pojawiają się na czacie (także w historii i w parzących), cytaty ich wiadomości znikają z odpowiedzi innych, ich wzmianki nie pipają, ich głosy nie liczą się do bilansu, a `Tab` ich nie podpowiada. Blokada z datą wygaśnięcia przestaje działać sama o tej porze.
+  - `/ignore nick` — ignoruj na zawsze; `/ignore nick 1h` (albo `1d`, `7d`, `30d`) — na tyle czasu, jak w menu przeglądarki. Wiadomości znikają od razu, a lista na koncie zmienia się też w przeglądarce.
+  - `/unignore nick` — przestań ignorować. Nowe wiadomości będą widoczne; wiadomości ukryte wcześniej nie wracają (celowo).
+  - `/ignored` (albo samo `/ignore`) — okno z listą i datą wygaśnięcia: `↑`/`↓` (`k`/`j`) wybór, `Del` lub `u` przestań ignorować zaznaczoną osobę, `Esc`, `Enter` lub `q` zamyka. Komendy działają bez względu na wielkość liter (`/Ignore` też).
 
 ## 7. Przewijanie historii
 

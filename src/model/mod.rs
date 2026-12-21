@@ -1,5 +1,6 @@
 //! Model kanału: wiadomości, oś czasu, kolejka wysyłki i stan kanału.
 
+pub mod blocks;
 pub mod channel;
 pub mod message;
 pub mod outbox;
