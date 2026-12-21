@@ -255,8 +255,11 @@ pub fn encode(picker: &Picker, img: RgbaImage, cols: u16, rows: u16) -> Result<P
 #[derive(Clone, Copy, Debug)]
 pub enum EncodeTarget {
     Emote { font: FontSize },
-    Thumb { font: FontSize, max_rows: u16, max_cols: u16 },
-    Full { font: FontSize, max_rows: u16, max_cols: u16 },
+    /// `density`: ile pikseli bitmapy przypada na piksel obrazka w naturalnym rozmiarze (1; w Orce 2,
+    /// bo komórka jest tam nadpróbkowana, ADR-0018). Pozwala powiększyć mały obrazek tak, żeby
+    /// zajął tyle samo miejsca co bez nadpróbkowania.
+    Thumb { font: FontSize, max_rows: u16, max_cols: u16, density: u16 },
+    Full { font: FontSize, max_rows: u16, max_cols: u16, density: u16 },
 }
 
 /// Zakodowany obrazek statyczny (1 klatka) lub animacja (klatki z czasami trwania).
@@ -368,10 +371,12 @@ fn encode_one_frame(picker: &Picker, img: RgbaImage, target: EncodeTarget) -> Re
             let budget = protocol_bytes(&proto, px, 2, 1);
             Ok((proto, budget))
         }
-        EncodeTarget::Thumb { .. } | EncodeTarget::Full { .. } => {
+        EncodeTarget::Thumb { density, .. } | EncodeTarget::Full { density, .. } => {
             let (cols, rows, w, h) = target_geometry(img.width(), img.height(), target);
-            // Zmniejszamy PRZED kodowaniem, żeby nie trzymać i nie kodować pełnej klatki.
-            let img = if w < img.width() || h < img.height() {
+            // Zmniejszamy PRZED kodowaniem, żeby nie trzymać i nie kodować pełnej klatki. Powiększamy
+            // najwyżej `density` razy: przy nadpróbkowanej komórce tyle wynosi naturalny rozmiar.
+            let (w, h) = bitmap_size((img.width(), img.height()), (w, h), density);
+            let img = if (w, h) != (img.width(), img.height()) {
                 image::imageops::resize(&img, w, h, FilterType::Triangle)
             } else {
                 img
@@ -384,6 +389,13 @@ fn encode_one_frame(picker: &Picker, img: RgbaImage, target: EncodeTarget) -> Re
     }
 }
 
+/// Rozmiar bitmapy do zakodowania: docelowy `(w, h)` z `target_geometry`, ale powiększenie najwyżej
+/// `density` razy względem oryginału (zmniejszanie bez ograniczeń).
+fn bitmap_size(orig: (u32, u32), target: (u32, u32), density: u16) -> (u32, u32) {
+    let d = u32::from(density.max(1));
+    (target.0.min(orig.0.saturating_mul(d)).max(1), target.1.min(orig.1.saturating_mul(d)).max(1))
+}
+
 /// Maks. liczba klatek animacji przy budżecie kosztu `szerokość × wysokość × klatki` ≤ 64 Mpx
 /// (duże kadry dostają mniej klatek, min. 2, żeby animacja miała sens).
 fn max_frames_for(orig_w: u32, orig_h: u32) -> usize {
@@ -394,7 +406,10 @@ fn max_frames_for(orig_w: u32, orig_h: u32) -> usize {
 fn max_anim_bytes(target: EncodeTarget) -> usize {
     match target {
         EncodeTarget::Emote { .. } => MAX_EMOTE_ANIM_BYTES,
-        EncodeTarget::Thumb { .. } | EncodeTarget::Full { .. } => MAX_THUMB_ANIM_BYTES,
+        EncodeTarget::Thumb { density, .. } | EncodeTarget::Full { density, .. } => {
+            let d = usize::from(density.max(1));
+            MAX_THUMB_ANIM_BYTES * d * d
+        }
     }
 }
 
@@ -452,7 +467,7 @@ fn target_geometry(orig_w: u32, orig_h: u32, target: EncodeTarget) -> (u16, u16,
             let max_h = u32::from(font.1.saturating_sub(2)).max(1);
             (2, 1, max_w, max_h)
         }
-        EncodeTarget::Thumb { font, max_rows, max_cols } | EncodeTarget::Full { font, max_rows, max_cols } => {
+        EncodeTarget::Thumb { font, max_rows, max_cols, .. } | EncodeTarget::Full { font, max_rows, max_cols, .. } => {
             let (cols, rows) = thumb_cells(orig_w, orig_h, font, max_rows, max_cols);
             let max_w = u32::from(cols) * u32::from(font.0.max(1));
             let max_h = u32::from(rows) * u32::from(font.1.max(1));
@@ -949,7 +964,7 @@ mod tests {
     #[test]
     fn encode_animated_rejects_gif_with_huge_frame() {
         let gif = gif_with_huge_frame(20000, 20000);
-        let target = EncodeTarget::Thumb { font: (10, 20), max_rows: 4, max_cols: 10 };
+        let target = EncodeTarget::Thumb { font: (10, 20), max_rows: 4, max_cols: 10, density: 1 };
         let err = encode_animated(&Picker::halfblocks(), &gif, target).err().unwrap();
         assert_eq!(err, MediaError::TooLarge.to_string());
         // Ścieżka iTerm2 (natywny mały GIF i weryfikacja pierwszej klatki) też jest chroniona.
@@ -1007,7 +1022,7 @@ mod tests {
         let (anim, budget) = encode_animated(
             &picker,
             &buf,
-            EncodeTarget::Thumb { font: (10, 20), max_rows: 4, max_cols: 10 },
+            EncodeTarget::Thumb { font: (10, 20), max_rows: 4, max_cols: 10, density: 1 },
         )
         .unwrap();
         assert!(anim.is_animated());
@@ -1162,15 +1177,28 @@ mod tests {
                 enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(20, 1))).unwrap();
             }
         }
-        let target = EncodeTarget::Thumb { font: (10, 20), max_rows: 4, max_cols: 10 };
+        let target = EncodeTarget::Thumb { font: (10, 20), max_rows: 4, max_cols: 10, density: 1 };
         let (anim, _) = encode_animated(&Picker::halfblocks(), &buf, target).unwrap();
         assert_eq!(anim.frame_count(), 3);
     }
 
     #[test]
+    fn oversampled_thumb_fills_reserved_cells() {
+        // Orca: komórka 14×32 (nadpróbkowana 7×16), obrazek 150×150 → tyle komórek, co bez
+        // nadpróbkowania; bitmapa powiększona do bloku, ale najwyżej 2×.
+        let target = EncodeTarget::Thumb { font: (14, 32), max_rows: 6, max_cols: 53, density: 2 };
+        let (_, rows, w, h) = target_geometry(150, 150, target);
+        assert_eq!(rows, 6);
+        assert_eq!(bitmap_size((150, 150), (w, h), 2), (w, h), "wypełnia {w}x{h}");
+        assert_eq!(bitmap_size((40, 40), (192, 192), 2), (80, 80), "najwyżej 2×");
+        assert_eq!(bitmap_size((150, 150), (100, 100), 1), (100, 100));
+        assert_eq!(bitmap_size((40, 40), (192, 192), 1), (40, 40), "bez nadpróbkowania bez powiększania");
+    }
+
+    #[test]
     fn thumb_is_downscaled_before_encoding_and_budget_counts_bytes() {
         let picker = Picker::halfblocks();
-        let target = EncodeTarget::Thumb { font: (10, 20), max_rows: 2, max_cols: 4 };
+        let target = EncodeTarget::Thumb { font: (10, 20), max_rows: 2, max_cols: 4, density: 1 };
         let (cols, rows, w, h) = target_geometry(400, 400, target);
         assert!(w <= 40 && h <= 40, "{w}x{h}");
         let (_, budget) = encode_one_frame(&picker, solid(400, 400, 255), target).unwrap();

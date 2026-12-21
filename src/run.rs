@@ -19,7 +19,7 @@ use crossterm::{
 };
 use ratatui_image::{
     FontSize,
-    picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions},
+    picker::{Capability, Picker, ProtocolType, cap_parser::QueryStdioOptions},
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -138,7 +138,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     if let Some(warning) = startup_warning {
         app.status = warning;
     }
-    let mut images = ImageStore::new(THUMB_BUDGET);
+    // Bitmapy nadpróbkowane (Orca) zajmują `density²` więcej: budżet rośnie tak samo, żeby w pamięci
+    // mieściło się tyle samo miniatur (ADR-0018).
+    let density = usize::from(image_density());
+    let mut images = ImageStore::new(THUMB_BUDGET * density * density);
     let mut preview: Option<AnimatedProtocol> = None;
     let mut ctx = Ctx {
         http,
@@ -835,7 +838,12 @@ fn run_image_job(
             let max_cols = ((u32::from(width) * 40) / 100).max(8) as u16;
             let result = guard_job(|| {
                 let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
-                media::encode_animated(picker, &bytes, EncodeTarget::Thumb { font, max_rows: MAX_THUMB_ROWS, max_cols })
+                media::encode_animated(picker, &bytes, EncodeTarget::Thumb {
+                    font,
+                    max_rows: MAX_THUMB_ROWS,
+                    max_cols,
+                    density: image_density(),
+                })
                     .map_err(ImageError::permanent)
             });
             ImageReady::Thumb { key, result }
@@ -843,7 +851,7 @@ fn run_image_job(
         JobKind::Full { key, font, max_cols, max_rows } => {
             let result = guard_job(|| {
                 let bytes = fetch().map_err(|e| classify_fetch_error(&e))?;
-                media::encode_animated(picker, &bytes, EncodeTarget::Full { font, max_rows, max_cols })
+                media::encode_animated(picker, &bytes, EncodeTarget::Full { font, max_rows, max_cols, density: image_density() })
                     .map(|(p, _)| p)
                     .map_err(ImageError::permanent)
             });
@@ -1110,8 +1118,18 @@ fn is_iterm2() -> bool {
 }
 
 /// Czy działamy w terminalu aplikacji Orca (xterm.js z dodatkiem obrazków, research 17).
+/// `TERM_PROGRAM` dziedziczą też okna otwarte z Orki (np. Windows Terminal), więc `WT_SESSION`
+/// wyklucza Windows Terminal.
 fn is_orca() -> bool {
-    std::env::var("TERM_PROGRAM").is_ok_and(|v| v == "Orca")
+    std::env::var("TERM_PROGRAM").is_ok_and(|v| v == "Orca") && std::env::var_os("WT_SESSION").is_none()
+}
+
+/// Gęstość bitmap miniatur i podglądu (`EncodeTarget::{Thumb,Full}::density`): 1, w Orce z Kittym
+/// `ORCA_OVERSAMPLE`. Ustawiana raz w `build_picker`.
+static IMAGE_DENSITY: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+fn image_density() -> u16 {
+    IMAGE_DENSITY.get().copied().unwrap_or(1)
 }
 
 /// Nadpróbkowanie obrazków Kitty w Orce: Orca podaje komórkę w pikselach CSS (bez skalowania
@@ -1121,9 +1139,16 @@ const ORCA_OVERSAMPLE: u16 = 2;
 
 /// Komórka dla Kitty w Orce (ADR-0018): `Some`, gdy w Orce rysujemy Kittym — w trybie `auto`
 /// albo przy `--protocol=kitty`. Jawny Sixel, iTerm2 i półbloki zostają bez zmian (`None`).
-fn orca_kitty_cell(orca: bool, mode: ImageProtocol, current: ProtocolType, cell: (u16, u16)) -> Option<(u16, u16)> {
+/// `answered`: terminal faktycznie podał rozmiar komórki (bez odpowiedzi zostają półbloki).
+fn orca_kitty_cell(
+    orca: bool,
+    answered: bool,
+    mode: ImageProtocol,
+    current: ProtocolType,
+    cell: (u16, u16),
+) -> Option<(u16, u16)> {
     let kitty = mode == ImageProtocol::Auto || current == ProtocolType::Kitty;
-    (orca && kitty).then(|| (cell.0.saturating_mul(ORCA_OVERSAMPLE), cell.1.saturating_mul(ORCA_OVERSAMPLE)))
+    (orca && answered && kitty).then(|| (cell.0.saturating_mul(ORCA_OVERSAMPLE), cell.1.saturating_mul(ORCA_OVERSAMPLE)))
 }
 
 /// Parsuje odpowiedź iTerm2 `\x1b]1337;ReportCellSize=<h>;<w>[;<scale>]\x1b\\` (lub `\x07`)
@@ -1320,12 +1345,16 @@ fn build_picker(mode: ImageProtocol) -> Picker {
     // za małe), a Kitty skaluje do komórek. Kitty nie zawsze przechodzi sondę przez ConPTY,
     // więc w trybie `auto` wybieramy go sami i wysyłamy w podwójnej gęstości.
     let cell = picker.font_size();
+    let answered = picker.capabilities().iter().any(|c| matches!(c, Capability::CellSize(Some(_))));
     if stdio_ok
-        && let Some((w, h)) = orca_kitty_cell(is_orca(), mode, picker.protocol_type(), (cell.width, cell.height))
+        && let Some((w, h)) = orca_kitty_cell(is_orca(), answered, mode, picker.protocol_type(), (cell.width, cell.height))
     {
+        // `from_fontsize` nie przenosi `capabilities` (np. kompresji Kitty) — w Orce na Windowsie
+        // sonda ich nie zgłasza, więc nic nie tracimy.
         #[allow(deprecated)]
         let mut scaled = Picker::from_fontsize(FontSize::new(w, h));
         scaled.set_protocol_type(ProtocolType::Kitty);
+        let _ = IMAGE_DENSITY.set(ORCA_OVERSAMPLE);
         return scaled;
     }
     if stdio_ok
@@ -1366,12 +1395,18 @@ mod tests {
     fn orca_uses_oversampled_kitty() {
         // Komórka z sondy w Orce przy skalowaniu 150% (research 17).
         let cell = (7, 16);
-        assert_eq!(orca_kitty_cell(true, ImageProtocol::Auto, ProtocolType::Sixel, cell), Some((14, 32)));
-        assert_eq!(orca_kitty_cell(true, ImageProtocol::Kitty, ProtocolType::Kitty, cell), Some((14, 32)));
-        assert_eq!(orca_kitty_cell(true, ImageProtocol::Sixel, ProtocolType::Sixel, cell), None, "jawny Sixel bez zmian");
-        assert_eq!(orca_kitty_cell(true, ImageProtocol::Halfblocks, ProtocolType::Halfblocks, cell), None);
-        assert_eq!(orca_kitty_cell(false, ImageProtocol::Auto, ProtocolType::Sixel, cell), None, "poza Orcą bez zmian");
-        assert_eq!(orca_kitty_cell(true, ImageProtocol::Auto, ProtocolType::Sixel, (u16::MAX, 1)), Some((u16::MAX, 2)));
+        let auto = ImageProtocol::Auto;
+        assert_eq!(orca_kitty_cell(true, true, auto, ProtocolType::Sixel, cell), Some((14, 32)));
+        assert_eq!(orca_kitty_cell(true, true, ImageProtocol::Kitty, ProtocolType::Kitty, cell), Some((14, 32)));
+        assert_eq!(orca_kitty_cell(true, true, ImageProtocol::Sixel, ProtocolType::Sixel, cell), None, "jawny Sixel");
+        assert_eq!(orca_kitty_cell(true, true, ImageProtocol::Halfblocks, ProtocolType::Halfblocks, cell), None);
+        assert_eq!(orca_kitty_cell(false, true, auto, ProtocolType::Sixel, cell), None, "poza Orcą bez zmian");
+        assert_eq!(
+            orca_kitty_cell(true, false, auto, ProtocolType::Halfblocks, (10, 20)),
+            None,
+            "bez odpowiedzi sondy zostają półbloki"
+        );
+        assert_eq!(orca_kitty_cell(true, true, auto, ProtocolType::Sixel, (u16::MAX, 1)), Some((u16::MAX, 2)));
     }
 
     #[test]

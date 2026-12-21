@@ -24,10 +24,14 @@ W terminalu aplikacji Orca (xterm.js, Windows) emotki były o połowę za niskie
 ## Decyzja
 **Opcja 1.**
 
-- `src/run.rs`: `is_orca()` (`TERM_PROGRAM=Orca`) i `orca_kitty_cell`. W Orce, gdy tryb to `auto` albo wybrany protokół to Kitty, `build_picker` zwraca `Picker::from_fontsize` z komórką pomnożoną przez `ORCA_OVERSAMPLE = 2` i protokołem Kitty. Cała reszta (emotki, miniatury, podgląd) liczy rozmiary w komórkach, więc proporcje i układ się nie zmieniają, rośnie tylko gęstość bitmapy.
+- `src/run.rs`: `is_orca()` (`TERM_PROGRAM=Orca` i brak `WT_SESSION`: okno Windows Terminal otwarte z Orki dziedziczy `TERM_PROGRAM`, a obsługuje tylko Sixel) i `orca_kitty_cell`. Ścieżka Orki działa tylko wtedy, gdy sonda faktycznie odpowiedziała rozmiarem komórki (`Capability::CellSize(Some(_))`); bez odpowiedzi zostają półbloki. W Orce, gdy tryb to `auto` albo wybrany protokół to Kitty, `build_picker` zwraca `Picker::from_fontsize` z komórką pomnożoną przez `ORCA_OVERSAMPLE = 2` i protokołem Kitty. Cała reszta (emotki, miniatury, podgląd) liczy rozmiary w komórkach, więc proporcje i układ się nie zmieniają, rośnie tylko gęstość bitmapy.
+- Miniatury i podgląd dostają `density = ORCA_OVERSAMPLE` (`EncodeTarget::{Thumb,Full}`): mały obrazek jest powiększany najwyżej 2×, żeby wypełnił blok zarezerwowany przez układ (bez tego obrazek 150×150 zajmowałby 11×5 zamiast 14×6 komórek). Budżet miniatur w pamięci (`THUMB_BUDGET`) i limit bajtów animacji miniatury rosną o `density²`, więc mieści się tyle samo miniatur i klatek co gdzie indziej.
+- `Picker::from_fontsize` nie przenosi `capabilities` z sondy (np. kompresji Kitty). Orca na Windowsie ich nie zgłasza, więc nic nie tracimy.
+- Emotki: przy wysokości komórki 32 px `emote_url_for_height` wybiera źródło 2x, więc ostrość wynika też z lepszego pliku źródłowego.
 - Potwierdzone na żywo (2026-12-21, Orca, Windows, 150%): emotki ostre i pełnej wysokości.
+- Poprawki po przeglądzie kodu: wykluczenie Windows Terminal (`WT_SESSION`), warunek odpowiedzi sondy, wypełnianie bloku miniatur i skalowanie budżetów.
 
 ## Konsekwencje
 - Ułatwia: poorterm działa w Orce bez ręcznych przełączników.
-- Utrudnia: obrazki w Orce zajmują 4× więcej pamięci; długie animacje wcześniej spadają do pierwszej klatki (limity z ADR-0009).
+- Utrudnia: obrazki w Orce zajmują 4× więcej pamięci (budżety skalowane o `density²`, więc pamięć procesu rośnie do 4× przy pełnym buforze); limit bajtów animowanej emotki nie jest skalowany, więc długie animowane emotki wcześniej spadają do pierwszej klatki (ADR-0009).
 - Trzeba: obserwować animacje i miniatury w Orce; sprawdzić Orkę na macOS/Linuksie, gdzie Kitty może przechodzić sondę bez ConPTY.

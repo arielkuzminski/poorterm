@@ -13,7 +13,7 @@ Ustalić, dlaczego w terminalu aplikacji Orca (Windows, `pwsh`) emotki są o po�
 Drzewo procesów (2026-12-21): „PowerShellowy” poorterm z małymi emotkami działał w `pwsh` ← `orca-terminal-host.exe` ← `Orca.exe`; poprawne emotki były w Windows Terminal (z `powershell.exe` albo bez powłoki). Wszystkie kopie miały ten sam kod obrazków (`main` z 2026-12-19). Windows Terminal na `CSI 16 t` zawsze podaje wirtualną komórkę 10×20 i sam skaluje Sixel do czcionki (research 08), więc wynik nie zależy tam od powłoki.
 
 ### Orca
-- Terminal to xterm.js z dodatkiem obrazków (`addon-image`: Sixel, iTerm2 IIP i Kitty z wirtualnym umieszczaniem `U=1`). Orca ustawia w PTY `TERM_PROGRAM=Orca`, `TERM=xterm-256color`.
+- Terminal to xterm.js z dodatkiem obrazków (`addon-image`: Sixel, iTerm2 IIP i Kitty z wirtualnym umieszczaniem `U=1`). Orca ustawia w PTY `TERM_PROGRAM=Orca`, `TERM=xterm-256color`. Zmienną dziedziczą też programy uruchomione z Orki, np. okno Windows Terminal, więc samo `TERM_PROGRAM` nie wystarcza do rozpoznania Orki: WT ustawia dodatkowo `WT_SESSION`.
 - Na `CSI 14 t`/`16 t` odpowiada sama, z rozmiaru elementu DOM podzielonego przez liczbę kolumn i wierszy — w **pikselach CSS**, czyli bez skalowania ekranu Windows.
 - Kitty z `U=1` jest wpasowywany w zadaną siatkę `c×r` komórek z zachowaniem proporcji (`drawCellImage`), więc ostateczny rozmiar nie zależy od rozmiaru bitmapy.
 
@@ -21,7 +21,7 @@ Drzewo procesów (2026-12-21): „PowerShellowy” poorterm z małymi emotkami d
 
 | | Windows Terminal | Orca |
 |---|---|---|
-| `TERM_PROGRAM` / `WT_SESSION` | — / tak | `Orca` / brak |
+| `TERM_PROGRAM` / `WT_SESSION` | `Orca` (odziedziczone, okno WT otwarte z Orki) / tak | `Orca` / brak |
 | wybrany protokół | Sixel | Sixel |
 | komórka | 10×20 (wirtualna) | **7×16** (piksele CSS) |
 | wykryte możliwości | Sixel, RectangularOps, CellSize | Sixel, CellSize — **bez Kitty** |
