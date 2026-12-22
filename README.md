@@ -155,7 +155,7 @@ Pliki programu:
 
 **Wpisywanie**
 
-- `Enter` wyślij · `Ctrl+W` usuń słowo · `Ctrl+A` / `Ctrl+E` początek / koniec linii · `/quit` lub `Ctrl+C` wyjście (`Ctrl+C` działa we wszystkich trybach).
+- `Enter` wyślij · `Ctrl+W` usuń słowo · `Ctrl+A` / `Ctrl+E` początek / koniec linii · `/quit`, `/exit` lub `Ctrl+C` wyjście (`Ctrl+C` działa we wszystkich trybach).
 - Komendy działają bez względu na wielkość liter. Nieznana komenda (np. literówka `/ignroe`) nie idzie na kanał, tylko zostaje w polu z komunikatem; tekst zaczynający się od `/` wyślesz jako `//tekst`.
 - `Tab` / `Shift+Tab` dopełnia nicki i emotki. Przy kilku dopasowaniach otwiera listę: `↑`/`↓` lub `Tab` wybiera, `Enter` wstawia, `Esc` zamyka.
 - `←` w pustym polu odpowiedzi wraca do zaznaczenia tej wiadomości.
