@@ -102,7 +102,7 @@ Wklejanie: terminal z bracketed paste (włączone w kliencie) wkleja tekst do po
 | `Ctrl+T` lub `/hot` | widok parzących wiadomości z ostatnich 24h (sekcja 9) |
 | `/ignore nick [1h\|1d\|7d\|30d]`, `/unignore nick`, `/ignored` | lista ignorowanych (sekcja 6) |
 | `Esc` | anuluje przygotowywaną odpowiedź |
-| `Ctrl+C` lub `/quit` | wyjście z programu (`Ctrl+C` działa także w trybie wyboru i w podglądzie) |
+| `Ctrl+C`, `/quit` lub `/exit` | wyjście z programu (`Ctrl+C` działa także w trybie wyboru i w podglądzie) |
 | `//tekst` | wysyła `/tekst`; nieznana komenda `/słowo` (np. literówka) nie idzie na kanał, tylko zostaje w polu |
 
 `AltGr` (na Windows zgłaszany jako `Ctrl+Alt`) wpisuje znaki, np. polskie litery, i nie jest traktowany jak skrót `Ctrl`; `Alt+znak` (na macOS Option jako Meta) nie wstawia znaku.

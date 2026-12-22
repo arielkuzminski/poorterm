@@ -146,7 +146,7 @@ pub struct App {
 /// Komendy klienta. Nazwy porównujemy bez wielkości liter; inny wiersz w postaci `/słowo`
 /// nie trafia na kanał (literówka w `/ignore` zdradziłaby, kogo ignorujesz). Tekst zaczynający
 /// się od `/` wysyła się jako `//tekst` (ADR-0017).
-const COMMANDS: &[&str] = &["/quit", "/hot", "/join", "/ignore", "/ignored", "/unignore"];
+const COMMANDS: &[&str] = &["/quit", "/exit", "/hot", "/join", "/ignore", "/ignored", "/unignore"];
 
 /// Dzieli wiersz na komendę (małymi literami) i resztę, jeśli zaczyna się od `/litery`.
 fn split_command(line: &str) -> Option<(String, &str)> {
@@ -887,7 +887,7 @@ impl App {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        if split_command(text.trim()).is_some_and(|(cmd, rest)| cmd == "/quit" && rest.is_empty()) {
+        if split_command(text.trim()).is_some_and(|(cmd, rest)| matches!(cmd.as_str(), "/quit" | "/exit") && rest.is_empty()) {
             self.editor.take();
             return vec![Action::Quit];
         }
@@ -1636,6 +1636,10 @@ mod tests {
         let mut app = app_with(&[]);
         let t0 = Instant::now();
         typing(&mut app, "/quit", t0);
+        assert_eq!(app.on_key(key(KeyCode::Enter), t0, 20), vec![Action::Quit]);
+        // `/exit` to alias `/quit`.
+        let mut app = app_with(&[]);
+        typing(&mut app, "/exit", t0);
         assert_eq!(app.on_key(key(KeyCode::Enter), t0, 20), vec![Action::Quit]);
         let _ = EmoteSet::new();
     }
